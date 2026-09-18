@@ -554,7 +554,10 @@ public class TranscriptionService extends Service {
                     noiseRms=(noiseRms*noiseChunks+rms)/(noiseChunks+1);
                     noiseChunks++;
                 }
-                double speechThreshold=Math.max(450.0,noiseRms*2.8);
+                // The phone's processed voice-recognition source is quiet
+                // (ordinary speech is often RMS 40–80), so a fixed 450 RMS
+                // gate made the Vosk fallback appear permanently paused.
+                double speechThreshold=Math.max(35.0,noiseRms*1.20+14.0);
                 if(rms>speechThreshold) speechSeen=true;
                 for(int k=0;k<n;k++){ pcm[2*k]=(byte)(samples[k]&255); pcm[2*k+1]=(byte)((samples[k]>>8)&255); }
                 boolean svFinal=svRec.acceptWaveForm(pcm,n*2);
