@@ -14,6 +14,8 @@ import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import org.vosk.*;
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.text.*;
 import java.util.*;
 import java.util.regex.*;
@@ -27,6 +29,7 @@ public class TranscriptionService extends Service {
     private Model svModel, enModel;
     private String locale="auto";
     private String modelMode="realtime";
+    private String inputFileUri;
     private File srt;
     private File json;
     private Uri publicSrt;
@@ -56,21 +59,33 @@ public class TranscriptionService extends Service {
             modelMode=i.getStringExtra("model_mode");
             settings.edit().putString("model_mode",modelMode).apply();
         } else modelMode=settings.getString("model_mode","quality");
+        // The former small-q5 option can crash this device's JNI bridge with
+        // invalid UTF-8. Keep old installs safe by migrating it to the stable
+        // full base model before opening Whisper.
+        if("small".equals(modelMode)){
+            modelMode="quality_full";
+            settings.edit().putString("model_mode",modelMode).apply();
+        }
+        if(i!=null&&i.hasExtra("file_uri")){
+            inputFileUri=i.getStringExtra("file_uri");
+            settings.edit().putString("file_uri",inputFileUri).apply();
+        } else if(inputFileUri==null && settings.contains("file_uri")) inputFileUri=settings.getString("file_uri",null);
         settings.edit().putBoolean("capture_running",true).apply();
+        boolean fileMode=inputFileUri!=null&&!inputFileUri.isEmpty();
         Notification n=new NotificationCompat.Builder(this,CH)
-            .setContentTitle("Transcribe lyssnar")
-            .setContentText("Lokal svenska + English • automatisk växling")
+            .setContentTitle(fileMode?"Transcribe bearbetar fil":"Transcribe lyssnar")
+            .setContentText(fileMode?"Lokal filtranskribering":"Lokal svenska + English • automatisk växling")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true).build();
-        if(Build.VERSION.SDK_INT>=29) startForeground(NOTIFY,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        if(Build.VERSION.SDK_INT>=29) startForeground(NOTIFY,n,fileMode?ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC:ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
         else startForeground(NOTIFY,n);
         if(!running){
             running=true;
             File whisperFile=selectWhisperFile();
-            worker=new Thread(whisperFile.exists()?this::runWhisper:this::runVosk);
+            worker=new Thread(fileMode&&whisperFile.exists()?this::runFileWhisper:whisperFile.exists()?this::runWhisper:this::runVosk);
             worker.start();
         }
-        return START_STICKY;
+        return fileMode?START_NOT_STICKY:START_STICKY;
     }
 
     private void runWhisper(){
@@ -435,7 +450,12 @@ public class TranscriptionService extends Service {
      */
     private String cleanTranscription(String text){
         if(text==null) return "";
-        text=text.replace("[BLANK_AUDIO]","").trim();
+        // Whisper uses bracketed labels for non-speech. They are useful in a
+        // debugging log, but are noise in a user's transcript (especially for
+        // the imported loop's opening silence). Remove only standalone labels;
+        // do not remove an ordinary spoken word such as "motor".
+        text=text.replaceAll("(?i)\\[(?:blank[_ ]audio|motor|music|noise|silence|inaudible|laughter|applause)\\]","").trim();
+        if(text.matches("(?i)^[\\s\\[\\](),.!?;:{}-]*(?:blank[_ ]audio|motor|music|noise|silence|inaudible|laughter|applause)[\\s\\[\\](),.!?;:{}-]*$")) return "";
         if(text.isEmpty()) return "";
         String[] words=text.split("\\s+");
         if(words.length<8) return text;
@@ -541,6 +561,188 @@ public class TranscriptionService extends Service {
     }
     private void writeInt(OutputStream o,int v)throws IOException{ o.write(v&255);o.write((v>>8)&255);o.write((v>>16)&255);o.write((v>>24)&255); }
     private void writeShort(OutputStream o,short v)throws IOException{ o.write(v&255);o.write((v>>8)&255); }
+
+    /** Batch path for an existing M4A/WAV/MP3 selected from the Android file picker. */
+    private void runFileWhisper(){
+        WhisperEngine engine=null; MediaExtractor extractor=null; MediaCodec decoder=null;
+        try{
+            File modelFile=selectWhisperFile();
+            broadcast("STATUS","Laddar Whisper för ljudfil…");
+            engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath());
+            sessionStart=System.currentTimeMillis();
+            String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+"-import";
+            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
+            json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
+            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; writeJson();
+
+            extractor=new MediaExtractor();
+            extractor.setDataSource(this,Uri.parse(inputFileUri),null);
+            int track=-1;
+            for(int i=0;i<extractor.getTrackCount();i++){
+                MediaFormat f=extractor.getTrackFormat(i);
+                String trackMime=f.getString(MediaFormat.KEY_MIME);
+                if(trackMime!=null&&trackMime.startsWith("audio/")){track=i;break;}
+            }
+            if(track<0) throw new IOException("Ingen ljudkanal hittades");
+            extractor.selectTrack(track);
+            MediaFormat format=extractor.getTrackFormat(track);
+            String mime=format.getString(MediaFormat.KEY_MIME);
+            int inputRate=format.containsKey(MediaFormat.KEY_SAMPLE_RATE)?format.getInteger(MediaFormat.KEY_SAMPLE_RATE):16000;
+            int channels=format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)?Math.max(1,format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)):1;
+            // Some AAC packets in phone recordings are just over 1 KiB. Asking
+            // MediaCodec for a larger input buffer avoids a boundary exception
+            // on OxygenOS when readSampleData() fills the decoder queue.
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,Math.max(1024*1024,
+                format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)?format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE):0));
+            decoder=MediaCodec.createDecoderByType(mime); decoder.configure(format,null,null,0); decoder.start();
+            broadcast("STATUS","Avkodar ljudfil • "+inputRate+" Hz / "+channels+" kanaler");
+
+            MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+            PcmResampler resampler=new PcmResampler(inputRate);
+            ArrayList<Short> pending=new ArrayList<>();
+            FileVad vad=new FileVad();
+            long decodedSamples=0;
+            boolean inputDone=false,outputDone=false;
+            String[] lastStableLanguage={"sv"};
+            while(running&&!outputDone){
+                if(!inputDone){
+                    int in=decoder.dequeueInputBuffer(10000);
+                    if(in>=0){
+                        ByteBuffer input=decoder.getInputBuffer(in);
+                        if(input==null) continue;
+                        input.clear(); int size=extractor.readSampleData(input,0);
+                        if(size<0){decoder.queueInputBuffer(in,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true;}
+                        else {long pts=extractor.getSampleTime();decoder.queueInputBuffer(in,0,size,Math.max(0,pts),0);extractor.advance();}
+                    }
+                }
+                int out=decoder.dequeueOutputBuffer(info,10000);
+                if(out==MediaCodec.INFO_TRY_AGAIN_LATER) continue;
+                if(out==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue;
+                if(out<0) continue;
+                ByteBuffer output=decoder.getOutputBuffer(out);
+                if(output!=null&&info.size>0&&(info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
+                    output.position(info.offset);output.limit(info.offset+info.size);
+                    int frameBytes=Math.max(2,channels*2);
+                    int frames=output.remaining()/frameBytes; short[] mono=new short[frames];
+                    for(int f=0;f<frames;f++){
+                        int sum=0;for(int c=0;c<channels;c++)sum+=output.order(ByteOrder.LITTLE_ENDIAN).getShort();
+                        mono[f]=(short)(sum/channels);
+                    }
+                    resampler.process(mono,pending);
+                    while(pending.size()>=3200){
+                        short[] data=takeSamples(pending,3200);
+                        vad.accept(data,decodedSamples,engine,lastStableLanguage);
+                        decodedSamples+=data.length;
+                    }
+                }
+                decoder.releaseOutputBuffer(out,false);
+                if((info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)outputDone=true;
+            }
+            resampler.finish(pending);
+            if(!pending.isEmpty()){ short[] data=takeSamples(pending,pending.size()); vad.accept(data,decodedSamples,engine,lastStableLanguage); decodedSamples+=data.length; }
+            vad.finish(decodedSamples,engine,lastStableLanguage);
+            broadcast("STATUS","Fil klar • sparad lokalt");
+        }catch(Exception e){
+            if(running) broadcast("STATUS","Filfel: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
+        }finally{
+            if(decoder!=null)try{decoder.stop();decoder.release();}catch(Exception ignored){}
+            if(extractor!=null)try{extractor.release();}catch(Exception ignored){}
+            if(engine!=null)try{engine.close();}catch(Exception ignored){}
+            inputFileUri=null; getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putBoolean("capture_running",false).apply();
+            running=false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf();
+        }
+    }
+
+    private short[] takeSamples(ArrayList<Short> source,int count){
+        short[] result=new short[count];for(int i=0;i<count;i++)result[i]=source.get(i);source.subList(0,count).clear();return result;
+    }
+
+    /** VAD for imported audio: align chunks to actual speech instead of fixed file offsets. */
+    private final class FileVad{
+        private final ArrayList<Short> active=new ArrayList<>();
+        private final ArrayDeque<Short> preRoll=new ArrayDeque<>();
+        private final int preRollSamples=16000*800/1000;
+        private double noiseRms=20.0,previous=0,highPass=0,peakVoiceRms=0,startThreshold=85;
+        private int noiseBlocks=0,loudBlocks=0,strongBlocks=0;
+        private boolean speechSeen=false; private long lastVoiceSample=0,speechStartSample=0;
+
+        void accept(short[] block,long sampleIndex,WhisperEngine engine,String[] language){
+            double energy=0,voiceEnergy=0;
+            for(short sample:block){double v=sample;energy+=v*v;double hp=v-previous+0.96*highPass;previous=v;highPass=hp;voiceEnergy+=hp*hp;}
+            double rms=Math.sqrt(energy/Math.max(1,block.length));
+            double voiceRms=Math.sqrt(voiceEnergy/Math.max(1,block.length));
+            if(!speechSeen&&noiseBlocks<10){noiseRms=(noiseRms*noiseBlocks+voiceRms)/(noiseBlocks+1);noiseBlocks++;}
+            double threshold=Math.max(18.0,noiseRms*1.15+6.0);
+            double continueThreshold=Math.max(13.0,noiseRms*1.03+4.0);
+            boolean above=voiceRms>threshold||(voiceRms>35.0&&voiceRms>noiseRms+20.0);
+            if(above){
+                loudBlocks=Math.min(3,loudBlocks+1);
+                if(!speechSeen&&loudBlocks>=3){
+                    speechStartSample=Math.max(0,sampleIndex-preRollSamples);active.addAll(preRoll);speechSeen=true;
+                    lastVoiceSample=sampleIndex;strongBlocks=3;peakVoiceRms=voiceRms;startThreshold=threshold;
+                }else if(speechSeen){lastVoiceSample=sampleIndex+block.length;strongBlocks++;peakVoiceRms=Math.max(peakVoiceRms,voiceRms);}
+            }else if(speechSeen&&voiceRms>continueThreshold){lastVoiceSample=sampleIndex+block.length;peakVoiceRms=Math.max(peakVoiceRms,voiceRms);}
+            else if(!speechSeen)loudBlocks=Math.max(0,loudBlocks-1);
+            if(!speechSeen&&voiceRms<threshold*0.9)noiseRms=noiseRms*0.98+voiceRms*0.02;
+            if(speechSeen)for(short sample:block)active.add(sample);
+            else{for(short sample:block)preRoll.addLast(sample);while(preRoll.size()>preRollSamples)preRoll.removeFirst();}
+            long now=sampleIndex+block.length;
+            if(speechSeen&&((now-lastVoiceSample>16000*1800/1000&&active.size()>=16000*2)||active.size()>=16000*12)){
+                boolean maxed=active.size()>=16000*12&&now-lastVoiceSample<=16000*1800/1000;
+                flush(engine,language,Math.min(now,lastVoiceSample+16000*1800/1000));
+                if(maxed){speechSeen=true;speechStartSample=now;lastVoiceSample=now;strongBlocks=0;peakVoiceRms=0;active.clear();}
+            }
+            if(sampleIndex%80000<block.length)Log.i("WhisperFile","rms="+Math.round(rms)+" voice="+Math.round(voiceRms)+" noise="+Math.round(noiseRms)+" gate="+Math.round(threshold));
+        }
+
+        void finish(long sampleIndex,WhisperEngine engine,String[] language){
+            if(speechSeen&&active.size()>=1600)flush(engine,language,sampleIndex);
+        }
+
+        private void flush(WhisperEngine engine,String[] language,long endSample){
+            short[] data=new short[active.size()];for(int i=0;i<data.length;i++)data[i]=active.get(i);
+            transcribeFileChunk(engine,data,speechStartSample*1000L/16000L,endSample*1000L/16000L,language);
+            active.clear();preRoll.clear();speechSeen=false;loudBlocks=0;strongBlocks=0;peakVoiceRms=0;startThreshold=85;
+        }
+    }
+
+    private void transcribeFileChunk(WhisperEngine engine,short[] samples,long startMs,long endMs,String[] lastStableLanguage){
+        double energy=0,peak=0;for(short sample:samples){double v=Math.abs((double)sample);energy+=v*v;peak=Math.max(peak,v);}
+        double rms=Math.sqrt(energy/Math.max(1,samples.length));
+        if(peak<250||rms<35){Log.i("WhisperFile","skip weak chunk rms="+Math.round(rms));return;}
+        try{
+            File wav=new File(getCacheDir(),"whisper-file.wav");writeWav(wav,samples);
+            WhisperDecoded decoded=engine.transcribeDetailed(wav,"auto");
+            String text=cleanTranscription(decoded.getText());
+            String correctionLanguage=needsLanguageRetry(text)?lastStableLanguage[0]:null;
+            if(correctionLanguage!=null){
+                WhisperDecoded correctedDecoded=engine.transcribeDetailed(wav,correctionLanguage);String corrected=cleanTranscription(correctedDecoded.getText());
+                if(textQuality(corrected,correctionLanguage)>=textQuality(text,correctionLanguage)+2||(hasRepeatedPhrase(text)&&!hasRepeatedPhrase(corrected))){text=corrected;decoded=correctedDecoded;}
+            }
+            String stable=stableLanguage(text);if(stable!=null)lastStableLanguage[0]=stable;
+            if(!text.isEmpty())appendDecoded(decoded,startMs,endMs,text);
+            wav.delete();
+        }catch(Exception e){broadcast("STATUS","Whisper-fel i fil: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));}
+    }
+
+    /** Streaming linear mono resampler; it keeps only one input buffer between decoder callbacks. */
+    private static final class PcmResampler{
+        private final double step; private double position; private float[] pending=new float[2]; private int pendingCount;
+        PcmResampler(int inputRate){step=Math.max(0.01,inputRate/16000.0);}
+        void process(short[] input,ArrayList<Short> out){
+            float[] all=new float[pendingCount+input.length];System.arraycopy(pending,0,all,0,pendingCount);
+            for(int i=0;i<input.length;i++)all[pendingCount+i]=input[i];
+            while(position+1<all.length){int i=(int)position;double frac=position-i;int v=(int)Math.round(all[i]+(all[i+1]-all[i])*frac);out.add((short)Math.max(-32768,Math.min(32767,v)));position+=step;}
+            // The last increment can jump beyond the current callback when
+            // downsampling (for example 48 kHz -> 16 kHz). Retain the last
+            // sample as interpolation context instead of copying from past
+            // the end of the decoder buffer.
+            int consumed=Math.min((int)Math.floor(position),Math.max(0,all.length-1));
+            pendingCount=all.length-consumed;if(pending.length<pendingCount)pending=new float[pendingCount];
+            System.arraycopy(all,consumed,pending,0,pendingCount);position-=consumed;
+        }
+        void finish(ArrayList<Short> out){if(pendingCount>0){out.add((short)Math.round(pending[0]));pendingCount=0;position=0;}}
+    }
 
     private void runVosk(){
         Recognizer svRec=null, enRec=null;

@@ -21,12 +21,14 @@ import java.io.File;
 import java.util.*;
 
 public class MainActivity extends AppCompatActivity {
+    private static final int PICK_AUDIO=43;
     private Spinner modelMode;
-    private TextView status, live, history, pageTitle, sessionHint;
+    private TextView status, live, pageTitle, sessionHint;
     private Button captureToggle;
     private boolean captureRunning;
     private View livePage, historyPage, settingsPage;
     private LinearLayout pageHost;
+    private LinearLayout historyList;
     private BroadcastReceiver updates;
     private TextToSpeech tts;
     private final int bg=Color.rgb(12,15,20), panel=Color.rgb(24,29,37), panel2=Color.rgb(31,38,48);
@@ -39,6 +41,9 @@ public class MainActivity extends AppCompatActivity {
             String t=i.getStringExtra("type"), x=i.getStringExtra("text");
             if("PARTIAL".equals(t) && captureRunning){ status.setText(x==null||x.isEmpty()?"Pausar — väntar på tal":x); }
             else if("FINAL".equals(t)){ if(x!=null&&!x.isEmpty()) live.setText(x); if(captureRunning) status.setText("Aktiv • sparad lokalt"); refreshHistory(); }
+            else if("STATUS".equals(t) && (x!=null&&(x.startsWith("Fil klar")||x.startsWith("Filfel")))){
+                setCaptureUi(false);sessionHint.setText("Ingen aktiv session • ljud sparas inte");status.setText(x);refreshHistory();
+            }
             else if(x!=null && captureRunning) status.setText(x);
         }};
         registerReceiver(updates,new IntentFilter("se.svahnen.transcribe.UPDATE"),Context.RECEIVER_NOT_EXPORTED);
@@ -126,7 +131,9 @@ public class MainActivity extends AppCompatActivity {
     private View buildHistoryPage(){
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,0);
         LinearLayout intro=card();intro.addView(label("Lokala sessioner",18,white));intro.addView(label("SRT + Vibe-kompatibel JSON sparas i Documents/Transcribe. Inga ljudfiler sparas.",13,muted));box.addView(intro,full(dp(88)));
-        history=label("",14,white);history.setPadding(dp(16),dp(12),dp(16),dp(12));history.setBackground(shape(panel,18));history.setMovementMethod(android.text.method.ScrollingMovementMethod.getInstance());ScrollView s=new ScrollView(this);s.setPadding(0,dp(12),0,dp(8));s.addView(history);box.addView(s,new LinearLayout.LayoutParams(-1,0,1));
+        historyList=new LinearLayout(this);historyList.setOrientation(LinearLayout.VERTICAL);historyList.setPadding(0,dp(12),0,dp(8));
+        ScrollView s=new ScrollView(this);s.addView(historyList);box.addView(s,new LinearLayout.LayoutParams(-1,0,1));
+        Button importAudio=actionButton("IMPORTERA LJUDFIL",panel2);box.addView(importAudio,full(dp(50)));importAudio.setOnClickListener(v->pickAudio());
         Button folder=actionButton("ÖPPNA FILMAPP",panel2);box.addView(folder,full(dp(50)));folder.setOnClickListener(v->openFolder());return box;
     }
 
@@ -136,7 +143,7 @@ public class MainActivity extends AppCompatActivity {
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
         LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Base full ger bättre ordprecision; base q5 är snabbare för heldagsrealtid.",12,muted));
         modelMode=new Spinner(this);
-        String[] modelLabels={"Högsta kvalitet • small (fördröjd)","Kvalitet • base full (realtid-ish)","Balanserad • base q5 (realtid-ish)","Snabb realtid • tiny q8"};
+        String[] modelLabels={"Kvalitet • base full (något efter)","Heldag • base q5 (realtid-ish)","Snabb • tiny q8 (lägre precision)"};
         ArrayAdapter<String> modelAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,modelLabels){
             @Override public View getView(int position,View convertView,ViewGroup parent){
                 TextView v=(TextView)super.getView(position,convertView,parent);
@@ -151,10 +158,17 @@ public class MainActivity extends AppCompatActivity {
         };
         modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         modelMode.setAdapter(modelAdapter);
-        // Base-q5 is the practical all-day default on older phones: it keeps
-        // close to realtime while small/base-full remain available manually.
-        int savedMode=getSharedPreferences("settings",MODE_PRIVATE).getInt("model_choice",2);
-        modelMode.setSelection(Math.max(0,Math.min(3,savedMode)));
+        // Base-q5 is the practical all-day default on older phones. Migrate
+        // the previous four-choice menu; the old small-q5 entry is disabled
+        // because this handset's native bridge can return invalid UTF-8 for it.
+        SharedPreferences sp=getSharedPreferences("settings",MODE_PRIVATE);
+        if(!sp.getBoolean("model_choices_v2",false)){
+            int old=sp.getInt("model_choice",2);
+            int mapped=old==0?0:old==1?0:old==2?1:2;
+            sp.edit().putInt("model_choice",mapped).putBoolean("model_choices_v2",true).apply();
+        }
+        int savedMode=sp.getInt("model_choice",1);
+        modelMode.setSelection(Math.max(0,Math.min(2,savedMode)));
         modelMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(android.widget.AdapterView<?> p){}
             public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){
@@ -185,8 +199,27 @@ public class MainActivity extends AppCompatActivity {
 
     private void startCapture(){
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){ActivityCompat.requestPermissions(this,new String[]{Manifest.permission.RECORD_AUDIO},42);return;}
-        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"small":choice==1?"quality_full":choice==2?"quality":"realtime");ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar small kvalitetsmodell…":choice==1?"Startar base full…":choice==2?"Startar base q5…":"Startar snabb realtid…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
+        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar base full…":choice==1?"Startar base q5…":"Startar snabb realtid…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
     }
+
+    private void pickAudio(){
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("audio/*");i.addCategory(Intent.CATEGORY_OPENABLE);
+        try{startActivityForResult(i,PICK_AUDIO);}catch(Exception e){status.setText("Filväljaren kunde inte starta");}
+    }
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode!=PICK_AUDIO||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();
+        try{getContentResolver().takePersistableUriPermission(uri,data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION));}catch(Exception ignored){}
+        if(captureRunning) stopService(new Intent(this,TranscriptionService.class));
+        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("file_uri",uri.toString());
+        int choice=modelMode.getSelectedItemPosition();i.putExtra("model_mode",modelModeForChoice(choice));
+        getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("capture_running",true).apply();
+        ContextCompat.startForegroundService(this,i);setCaptureUi(true);showPage(0);status.setText("Importerar ljudfil…");sessionHint.setText("Fil bearbetas lokalt • ingen ljudkopia sparas");
+    }
+
+    private String modelModeForChoice(int choice){return choice==0?"quality_full":choice==1?"quality":"realtime";}
 
     private void batterySettings(){
         // OxygenOS 12 does not reliably resolve the package-specific request
@@ -206,7 +239,37 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void refreshHistory(){if(history==null)return;File d=getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);StringBuilder s=new StringBuilder();if(d!=null&&d.exists()){File[] fs=d.listFiles((x,n)->n.endsWith(".srt"));if(fs!=null){Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));for(File f:fs)s.append("▸  ").append(f.getName()).append("    ").append(Math.max(1,f.length()/1024)).append(" KB\n");}}history.setText(s.length()==0?"Inga sessioner ännu\n\nStarta en session så visas SRT-filerna här.":s.toString());}
+    private void refreshHistory(){
+        if(historyList==null)return;
+        historyList.removeAllViews();
+        File d=getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+        File[] fs=d==null?null:d.listFiles((x,n)->n.endsWith(".srt"));
+        if(fs==null||fs.length==0){
+            TextView empty=label("Inga sessioner ännu\n\nStarta en session så visas SRT- och JSON-filerna här.",14,muted);
+            empty.setPadding(dp(16),dp(20),dp(16),dp(20)); empty.setBackground(shape(panel,18)); historyList.addView(empty);
+            return;
+        }
+        Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+        for(File f:fs){
+            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(dp(16),dp(13),dp(16),dp(13));row.setBackground(shape(panel,16));
+            TextView name=label("▸  "+f.getName(),15,white);name.setPadding(0,0,0,dp(4));row.addView(name);
+            TextView meta=label("SRT + JSON  •  "+Math.max(1,f.length()/1024)+" KB  •  tryck för att visa",12,muted);meta.setPadding(dp(2),0,0,0);row.addView(meta);
+            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.setMargins(0,0,0,dp(9));historyList.addView(row,rp);
+            row.setOnClickListener(v->showTranscript(f));
+        }
+    }
+
+    private void showTranscript(File srtFile){
+        try{
+            byte[] bytes=java.nio.file.Files.readAllBytes(srtFile.toPath());
+            String body=new String(bytes,"UTF-8");
+            TextView preview=label(body.isEmpty()?"(ingen text ännu)":body,15,white);
+            preview.setPadding(dp(16),dp(12),dp(16),dp(12));
+            preview.setTextIsSelectable(true);
+            ScrollView scroll=new ScrollView(this);scroll.addView(preview);
+            new AlertDialog.Builder(this).setTitle(srtFile.getName()).setView(scroll).setPositiveButton("STÄNG",null).show();
+        }catch(Exception e){new AlertDialog.Builder(this).setTitle("Kunde inte läsa sessionen").setMessage(e.getMessage()).setPositiveButton("OK",null).show();}
+    }
 
     @Override protected void onDestroy(){if(updates!=null)unregisterReceiver(updates);if(tts!=null)tts.shutdown();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==42&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)startCapture();}
