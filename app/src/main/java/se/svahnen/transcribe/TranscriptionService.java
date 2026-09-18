@@ -31,6 +31,7 @@ public class TranscriptionService extends Service {
     private AutomaticGainControl agc;
     private NoiseSuppressor noiseSuppressor;
     private boolean micSilenced;
+    private volatile AudioRecord activeRecorder;
 
     @Override public void onCreate(){
         super.onCreate();
@@ -85,6 +86,7 @@ public class TranscriptionService extends Service {
             lastSrtEnd=0;
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
+            activeRecorder=ar;
             ar.startRecording();
             final WhisperEngine activeEngine=engine;
             infer.submit(()->{
@@ -259,8 +261,21 @@ public class TranscriptionService extends Service {
         finally{
             releaseAudioEffects();
             if(ar!=null)try{ar.stop();ar.release();}catch(Exception ignored){}
-            infer.shutdownNow();
+            activeRecorder=null;
+            if(!running){
+                // Preserve the chunk currently being decoded, but discard an
+                // old backlog so STOPPA remains responsive in small mode.
+                queue.clear();
+                infer.shutdown();
+                try{
+                    if(!infer.awaitTermination("small".equals(modelMode)?45:25,TimeUnit.SECONDS)) infer.shutdownNow();
+                }catch(InterruptedException e){
+                    Thread.currentThread().interrupt();
+                    infer.shutdownNow();
+                }
+            }else infer.shutdownNow();
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
+            if(!running) stopSelf();
         }
     }
 
@@ -520,6 +535,7 @@ public class TranscriptionService extends Service {
             srt.getParentFile().mkdirs();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
+            activeRecorder=ar;
             ar.startRecording();
             short[] samples=new short[3200];
             byte[] pcm=new byte[6400];
@@ -558,6 +574,7 @@ public class TranscriptionService extends Service {
         finally{
             releaseAudioEffects();
             if(ar!=null) try{ar.stop(); ar.release();}catch(Exception ignored){}
+            activeRecorder=null;
             if(svRec!=null) try{svRec.close();}catch(Exception ignored){}
             if(enRec!=null) try{enRec.close();}catch(Exception ignored){}
             if(svModel!=null) try{svModel.close();}catch(Exception ignored){}
@@ -610,7 +627,9 @@ public class TranscriptionService extends Service {
     @Override public void onDestroy(){
         running=false;
         getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("capture_running",false).apply();
-        if(worker!=null) worker.interrupt();
+        AudioRecord recorder=activeRecorder;
+        if(recorder!=null)try{recorder.stop();}catch(Exception ignored){}
+        // Let runWhisper finish the active decode and close its executor.
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }
