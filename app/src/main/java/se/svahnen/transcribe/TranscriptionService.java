@@ -230,11 +230,20 @@ public class TranscriptionService extends Service {
                 boolean end=speechSeen && ((now-lastVoice>1800 && active.size()>=16000*4)||(active.size()>=maxChunkSamples));
                 if(end){
                     short[] chunk=new short[active.size()]; for(int k=0;k<chunk.length;k++)chunk[k]=active.get(k);
-                    if(!queue.offer(new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold))){
-                        Log.w("WhisperQueue","queue full; dropping chunk start="+chunkStart+" end="+now);
+                    WhisperChunk next=new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold);
+                    if(!queue.offer(next)){
+                        // Never let a long meeting grow an unbounded latency
+                        // tail. The base model is slower than continuous speech
+                        // on this handset, so keep the newest audio and discard
+                        // the oldest queued block when the bounded queue fills.
+                        WhisperChunk skipped=queue.poll();
+                        boolean accepted=queue.offer(next);
+                        Log.w("WhisperQueue","backpressure; droppedOldest="
+                            +(skipped==null?"none":skipped.startMs+"-"+skipped.endMs)
+                            +" acceptedNewest="+accepted);
                         if(!queueDropWarned){
                             queueDropWarned=true;
-                            broadcast("STATUS","Transkriberingen halkar efter — byt från small till base q5 för realtid");
+                            broadcast("STATUS","CPU:n hinner inte med allt tal — senast ljud prioriteras; välj Snabb realtid för kontinuerligt tal");
                         }
                     }
                     boolean maxed=active.size()>=maxChunkSamples && now-lastVoice<=1800;
