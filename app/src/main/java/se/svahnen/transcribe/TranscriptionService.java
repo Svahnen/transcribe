@@ -25,6 +25,8 @@ public class TranscriptionService extends Service {
     private String locale="auto";
     private String modelMode="realtime";
     private File srt;
+    private File json;
+    private final ArrayList<JsonSegment> jsonSegments=new ArrayList<>();
     private int seq=0;
     private long lastSrtEnd=0;
     private long sessionStart;
@@ -80,10 +82,13 @@ public class TranscriptionService extends Service {
             broadcast("STATUS","Laddar Whisper multilingual…");
             engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath());
             sessionStart=System.currentTimeMillis();
-            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
-                "session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+".srt");
+            String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
+            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
+            json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
             srt.getParentFile().mkdirs();
+            jsonSegments.clear();
             lastSrtEnd=0;
+            writeJson();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
             activeRecorder=ar;
@@ -632,8 +637,50 @@ public class TranscriptionService extends Service {
                 start/3600000,(start/60000)%60,(start/1000)%60,start%1000,
                 end/3600000,(end/60000)%60,(end/1000)%60,end%1000,text);
             try(FileOutputStream f=new FileOutputStream(srt,true)){ f.write(line.getBytes("UTF-8")); }
+            jsonSegments.add(new JsonSegment(start/10,end/10,text,null));
+            writeJson();
             broadcast("FINAL",text);
         }catch(Exception e){ broadcast("STATUS","Skrivfel: "+e.getMessage()); }
+    }
+
+    /** Vibe-compatible JSON: start/stop are centiseconds, speaker is optional. */
+    private synchronized void writeJson() throws IOException{
+        if(json==null) return;
+        StringBuilder out=new StringBuilder(256+jsonSegments.size()*96);
+        out.append("{\n  \"processing_time_sec\": ")
+            .append(Math.max(0,(System.currentTimeMillis()-sessionStart)/1000L))
+            .append(",\n  \"segments\": [\n");
+        for(int i=0;i<jsonSegments.size();i++){
+            JsonSegment s=jsonSegments.get(i);
+            if(i>0) out.append(",\n");
+            out.append("    {\"start\":").append(s.startCs)
+                .append(",\"stop\":").append(s.stopCs)
+                .append(",\"text\":\"").append(jsonEscape(s.text)).append("\"");
+            if(s.speaker!=null) out.append(",\"speaker\":").append(s.speaker);
+            out.append("}");
+        }
+        out.append("\n  ]\n}\n");
+        try(FileOutputStream f=new FileOutputStream(json)){f.write(out.toString().getBytes("UTF-8"));}
+    }
+
+    private String jsonEscape(String value){
+        StringBuilder out=new StringBuilder(value.length()+16);
+        for(int i=0;i<value.length();i++){
+            char c=value.charAt(i);
+            if(c=='\\') out.append("\\\\");
+            else if(c=='\"') out.append("\\\"");
+            else if(c=='\n') out.append("\\n");
+            else if(c=='\r') out.append("\\r");
+            else if(c=='\t') out.append("\\t");
+            else if(c<0x20) out.append(String.format(Locale.US,"\\u%04x",(int)c));
+            else out.append(c);
+        }
+        return out.toString();
+    }
+
+    private static final class JsonSegment{
+        final long startCs,stopCs; final String text; final Integer speaker;
+        JsonSegment(long start,long stop,String value,Integer who){startCs=start;stopCs=stop;text=value;speaker=who;}
     }
 
     private void broadcast(String type,String text){
