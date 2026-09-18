@@ -1,0 +1,618 @@
+package se.svahnen.transcribe;
+
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import android.media.*;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
+import android.content.pm.ServiceInfo;
+import android.util.Log;
+import androidx.core.app.NotificationCompat;
+import org.vosk.*;
+import java.io.*;
+import java.text.*;
+import java.util.*;
+import java.util.regex.*;
+import java.util.concurrent.*;
+
+public class TranscriptionService extends Service {
+    private static final String CH="transcribe";
+    private static final int NOTIFY=7;
+    private volatile boolean running;
+    private Thread worker;
+    private Model svModel, enModel;
+    private String locale="auto";
+    private String modelMode="realtime";
+    private File srt;
+    private int seq=0;
+    private long lastSrtEnd=0;
+    private long sessionStart;
+    private AutomaticGainControl agc;
+    private NoiseSuppressor noiseSuppressor;
+    private boolean micSilenced;
+
+    @Override public void onCreate(){
+        super.onCreate();
+        getSystemService(NotificationManager.class).createNotificationChannel(
+            new NotificationChannel(CH,"Transkribering",NotificationManager.IMPORTANCE_LOW));
+    }
+
+    @Override public int onStartCommand(Intent i,int flags,int id){
+        SharedPreferences settings=getSharedPreferences("settings",MODE_PRIVATE);
+        if(i!=null&&i.hasExtra("locale")){
+            locale=i.getStringExtra("locale");
+            settings.edit().putString("locale",locale).apply();
+        } else locale=settings.getString("locale",locale);
+        if(i!=null&&i.hasExtra("model_mode")){
+            modelMode=i.getStringExtra("model_mode");
+            settings.edit().putString("model_mode",modelMode).apply();
+        } else modelMode=settings.getString("model_mode","quality");
+        settings.edit().putBoolean("capture_running",true).apply();
+        Notification n=new NotificationCompat.Builder(this,CH)
+            .setContentTitle("Transcribe lyssnar")
+            .setContentText("Lokal svenska + English • automatisk växling")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true).build();
+        if(Build.VERSION.SDK_INT>=29) startForeground(NOTIFY,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        else startForeground(NOTIFY,n);
+        if(!running){
+            running=true;
+            File whisperFile=selectWhisperFile();
+            worker=new Thread(whisperFile.exists()?this::runWhisper:this::runVosk);
+            worker.start();
+        }
+        return START_STICKY;
+    }
+
+    private void runWhisper(){
+        WhisperEngine engine=null;
+        AudioRecord ar=null;
+        ExecutorService infer=Executors.newSingleThreadExecutor();
+        // Keep enough audio buffered for short CPU spikes.  The old capacity of
+        // two chunks could silently discard speech when Whisper took longer than
+        // one chunk to decode, which is especially visible in long meetings.
+        int queueCapacity="small".equals(modelMode)?32:8;
+        BlockingQueue<WhisperChunk> queue=new ArrayBlockingQueue<>(queueCapacity);
+        try{
+            File modelFile=selectWhisperFile();
+            broadcast("STATUS","Laddar Whisper multilingual…");
+            engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath());
+            sessionStart=System.currentTimeMillis();
+            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
+                "session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+".srt");
+            srt.getParentFile().mkdirs();
+            lastSrtEnd=0;
+            int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+            ar=createRecorder(Math.max(64000,min*2));
+            ar.startRecording();
+            final WhisperEngine activeEngine=engine;
+            infer.submit(()->{
+                String[] lastStableLanguage={"sv"};
+                try{
+                    while(running || !queue.isEmpty()){
+                        WhisperChunk c=queue.poll(500,TimeUnit.MILLISECONDS);
+                        if(c==null) continue;
+                        // Whisper may invent a sentence when a very weak noise
+                        // burst starts a chunk. Require a little more evidence
+                        // before spending CPU and writing SRT.
+                        boolean probableSpeech=c.strongBlocks>=3
+                            || c.peakVoiceRms>=c.startThreshold*1.6;
+                        if(!probableSpeech){
+                            Log.i("TranscribeVAD","discard weak chunk start="+c.startMs
+                                +" end="+c.endMs+" strongBlocks="+c.strongBlocks
+                                +" peakVoice="+Math.round(c.peakVoiceRms)
+                                +" threshold="+Math.round(c.startThreshold));
+                            continue;
+                        }
+                        broadcast("PARTIAL","Bearbetar multilingualt tal…");
+                        File wav=new File(getCacheDir(),"whisper-live.wav");
+                        writeWav(wav,c.samples);
+                        long inferStart=System.currentTimeMillis();
+                        WhisperDecoded decoded=activeEngine.transcribeDetailed(wav,"auto");
+                        String text=cleanTranscription(decoded.getText());
+                        String correctionLanguage=needsLanguageRetry(text)?lastStableLanguage[0]:null;
+                        if(correctionLanguage!=null){
+                            WhisperDecoded correctedDecoded=activeEngine.transcribeDetailed(wav,correctionLanguage);
+                            String corrected=cleanTranscription(correctedDecoded.getText());
+                            // Auto-detection can produce a fluent-looking loop of the same
+                            // phrase, especially on Swedish speech. Only replace the first
+                            // pass when the forced-language pass is measurably healthier.
+                            if(textQuality(corrected,correctionLanguage) >= textQuality(text,correctionLanguage)+2
+                                || (hasRepeatedPhrase(text) && !hasRepeatedPhrase(corrected)))
+                            { text=corrected; decoded=correctedDecoded; }
+                        }
+                        String stable=stableLanguage(text);
+                        if(stable!=null) lastStableLanguage[0]=stable;
+                        Log.i("WhisperTiming","chunkMs="+(c.endMs-c.startMs)+" inferenceMs="+(System.currentTimeMillis()-inferStart)+" chars="+text.length());
+                        wav.delete();
+                        if(!text.isEmpty()) appendDecoded(decoded,c.startMs,c.endMs,text);
+                    }
+                }catch(Exception e){
+                    if(running) broadcast("STATUS","Whisper-fel: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
+                }
+            });
+            short[] samples=new short[3200];
+            ArrayList<Short> active=new ArrayList<>();
+            ArrayDeque<Short> preRoll=new ArrayDeque<>();
+            final int preRollSamples=16000*800/1000;
+            double noiseRms=120.0; int noiseChunks=0; int loudBlocks=0; boolean speechSeen=false;
+            int strongBlocks=0; double peakVoiceRms=0.0; double startThreshold=85.0;
+            double prevInput=0.0, highPass=0.0;
+            long chunkStart=0,lastVoice=0,lastUi=0;
+            // Give the multilingual base model more linguistic context.
+            // Short cuts split sentences too often and hurt mixed-language
+            // accuracy. Silence still closes a chunk early.
+            final int maxChunkSamples=16000*12;
+            long lastMicStateCheck=0;
+            boolean queueDropWarned=false;
+            broadcast("STATUS","Lyssnar • Whisper svenska + English");
+            while(running){
+                int n=ar.read(samples,0,samples.length); if(n<=0) continue;
+                double energy=0, voiceEnergy=0;
+                for(int k=0;k<n;k++){
+                    double v=samples[k]; energy+=v*v;
+                    double hp=v-prevInput+0.96*highPass; prevInput=v; highPass=hp;
+                    voiceEnergy+=hp*hp;
+                }
+                double rms=Math.sqrt(energy/Math.max(1,n));
+                double voiceRms=Math.sqrt(voiceEnergy/Math.max(1,n));
+                if(nowForAudio(sessionStart)-lastMicStateCheck>1500){
+                    boolean silenced=isMicrophoneSilenced();
+                    if(silenced!=micSilenced){
+                        micSilenced=silenced;
+                        broadcast("STATUS",silenced
+                            ?"Mikrofon pausad av telefonsamtal eller annan inspelare"
+                            :"Mikrofon tillbaka • fortsätter lyssna");
+                    }
+                    lastMicStateCheck=nowForAudio(sessionStart);
+                }
+                if(micSilenced){
+                    active.clear(); preRoll.clear(); speechSeen=false; loudBlocks=0;
+                    continue;
+                }
+                double calibrationLimit=Math.max(90.0,noiseRms*2.0+40.0);
+                if(!speechSeen&&noiseChunks<30&&voiceRms<calibrationLimit){noiseRms=(noiseRms*noiseChunks+voiceRms)/(noiseChunks+1);noiseChunks++;}
+                // Start quickly on quiet speech, while still adapting to the room noise.
+                // The old hard floor of 900 RMS was too high for a phone playing speech
+                // from a nearby device and made activation feel delayed.
+                // Sensitive to quiet speech while tracking a moving room/car noise floor.
+                // Use contrast against the live noise floor, not a large fixed
+                // absolute gate. The handset's speech path can put ordinary
+                // nearby speech only slightly above its measured floor.
+                double threshold=Math.max(35.0,noiseRms*1.20+14.0);
+                // Once a chunk has started, keep quiet syllables inside it. A
+                // lower continuation threshold avoids chopping normal speech
+                // into many tiny files without making silence start a chunk.
+                double continueThreshold=Math.max(24.0,noiseRms*1.03+7.0);
+                long now=System.currentTimeMillis()-sessionStart;
+                // In a car or other noisy room, useful speech may not cross a
+                // high absolute gate even though it is clearly above the
+                // current noise floor. Keep both tests conservative and still
+                // require three consecutive blocks before starting.
+                boolean aboveSpeechGate=voiceRms>threshold
+                    || (voiceRms>35.0 && voiceRms>noiseRms+20.0);
+                if(aboveSpeechGate){
+                    loudBlocks=Math.min(3,loudBlocks+1);
+                    if(!speechSeen && loudBlocks>=3){
+                        chunkStart=Math.max(0,now-preRollSamples*1000L/16000L);
+                        active.addAll(preRoll);
+                        speechSeen=true;
+                        lastVoice=now;
+                        strongBlocks=3;
+                        peakVoiceRms=voiceRms;
+                        startThreshold=threshold;
+                        Log.i("TranscribeVAD","start now="+now+" voice="+Math.round(voiceRms)+" threshold="+Math.round(threshold));
+                    }
+                    else if(speechSeen){
+                        lastVoice=now;
+                        strongBlocks++;
+                        peakVoiceRms=Math.max(peakVoiceRms,voiceRms);
+                    }
+                } else if(speechSeen && voiceRms>continueThreshold){
+                    lastVoice=now;
+                    peakVoiceRms=Math.max(peakVoiceRms,voiceRms);
+                } else if(!speechSeen) loudBlocks=Math.max(0,loudBlocks-1);
+                if(!speechSeen && voiceRms<threshold*0.9)
+                    noiseRms=noiseRms*0.98+voiceRms*0.02;
+                if(speechSeen) for(int k=0;k<n;k++) active.add(samples[k]);
+                else {
+                    for(int k=0;k<n;k++) preRoll.addLast(samples[k]);
+                    while(preRoll.size()>preRollSamples) preRoll.removeFirst();
+                }
+                boolean end=speechSeen && ((now-lastVoice>1800 && active.size()>=16000*4)||(active.size()>=maxChunkSamples));
+                if(end){
+                    short[] chunk=new short[active.size()]; for(int k=0;k<chunk.length;k++)chunk[k]=active.get(k);
+                    if(!queue.offer(new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold))){
+                        Log.w("WhisperQueue","queue full; dropping chunk start="+chunkStart+" end="+now);
+                        if(!queueDropWarned){
+                            queueDropWarned=true;
+                            broadcast("STATUS","Transkriberingen halkar efter — byt från small till base q5 för realtid");
+                        }
+                    }
+                    boolean maxed=active.size()>=maxChunkSamples && now-lastVoice<=1800;
+                    active.clear(); preRoll.clear(); loudBlocks=0;
+                    if(maxed){
+                        // Continuous speech: immediately begin the next chunk.
+                        // Waiting for two more VAD blocks here loses the first
+                        // 400 ms of every chunk and hurts realtime continuity.
+                        speechSeen=true;
+                        chunkStart=now;
+                        lastVoice=now;
+                        strongBlocks=0; peakVoiceRms=0.0; startThreshold=threshold;
+                    } else {
+                        speechSeen=false;
+                        strongBlocks=0; peakVoiceRms=0.0; startThreshold=85.0;
+                    }
+                }
+                if(now-lastUi>500){
+                    broadcast("PARTIAL",speechSeen?"Lyssnar…":"Paus — väntar på tal"); lastUi=now;
+                }
+                if(now%5000<220) Log.i("TranscribeVAD","rms="+Math.round(rms)+" voice="+Math.round(voiceRms)+" noise="+Math.round(noiseRms)+" threshold="+Math.round(threshold)+" speech="+speechSeen);
+            }
+        }catch(Exception e){
+            // Stopping the foreground service interrupts the audio loop. That is
+            // an expected shutdown, not a Whisper failure (and e.getMessage()
+            // is commonly null for InterruptedException).
+            if(running) broadcast("STATUS","Whisper-fel: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
+        }
+        finally{
+            releaseAudioEffects();
+            if(ar!=null)try{ar.stop();ar.release();}catch(Exception ignored){}
+            infer.shutdownNow();
+            if(engine!=null)try{engine.close();}catch(Exception ignored){}
+        }
+    }
+
+    private static final class WhisperChunk{
+        final short[] samples; final long startMs,endMs;
+        final int strongBlocks; final double peakVoiceRms,startThreshold;
+        WhisperChunk(short[] s,long start,long end,int strong,double peak,double threshold){
+            samples=s;startMs=start;endMs=end;strongBlocks=strong;peakVoiceRms=peak;startThreshold=threshold;
+        }
+    }
+
+    private File selectWhisperFile(){
+        String[] names="small".equals(modelMode)
+            ? new String[]{"ggml-small-q5_1.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            : "quality_full".equals(modelMode)
+            ? new String[]{"ggml-base.bin","ggml-base-q5_1.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            : "quality".equals(modelMode)
+            ? new String[]{"ggml-base-q5_1.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            : new String[]{"ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-base.bin","ggml-tiny.bin"};
+        for(String name:names){
+            File f=new File(getExternalFilesDir(null),"models/"+name);
+            if(f.exists()) return f;
+        }
+        return new File(getExternalFilesDir(null),"models/ggml-tiny-q8_0.bin");
+    }
+
+    /** Prefer Android's speech-processing path for far-field speech, then fall back. */
+    private AudioRecord createRecorder(int bufferSize) throws IOException{
+        int[] sources=Build.VERSION.SDK_INT>=24
+            ? new int[]{MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.UNPROCESSED}
+            : new int[]{MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION};
+        for(int source:sources){
+            AudioRecord candidate=null;
+            try{
+                candidate=new AudioRecord(source,16000,AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,bufferSize);
+                if(candidate.getState()==AudioRecord.STATE_INITIALIZED){
+                    enableAudioEffects(candidate);
+                    Log.i("TranscribeAudio","source="+source+" initialized");
+                    return candidate;
+                }
+            }catch(Exception ignored){}
+            if(candidate!=null) try{candidate.release();}catch(Exception ignored){}
+        }
+        throw new IOException("Ingen kompatibel mikrofonkälla");
+    }
+
+    private void enableAudioEffects(AudioRecord recorder){
+        int session=recorder.getAudioSessionId();
+        try{
+            if(AutomaticGainControl.isAvailable()){
+                agc=AutomaticGainControl.create(session);
+                if(agc!=null) agc.setEnabled(true);
+            }
+        }catch(Exception e){ Log.i("TranscribeAudio","AGC unavailable"); }
+        try{
+            if(NoiseSuppressor.isAvailable()){
+                noiseSuppressor=NoiseSuppressor.create(session);
+                if(noiseSuppressor!=null) noiseSuppressor.setEnabled(true);
+            }
+        }catch(Exception e){ Log.i("TranscribeAudio","NS unavailable"); }
+    }
+
+    private void releaseAudioEffects(){
+        try{if(agc!=null)agc.release();}catch(Exception ignored){}
+        try{if(noiseSuppressor!=null)noiseSuppressor.release();}catch(Exception ignored){}
+        agc=null; noiseSuppressor=null;
+    }
+
+    private long nowForAudio(long started){ return System.currentTimeMillis()-started; }
+
+    /** Android may keep AudioRecord alive while returning silence to us. */
+    private boolean isMicrophoneSilenced(){
+        if(Build.VERSION.SDK_INT<29) return false;
+        try{
+            AudioManager am=(AudioManager)getSystemService(AUDIO_SERVICE);
+            for(AudioRecordingConfiguration c:am.getActiveRecordingConfigurations())
+                if(c.getClientAudioSource()==MediaRecorder.AudioSource.MIC
+                    ||c.getClientAudioSource()==MediaRecorder.AudioSource.VOICE_RECOGNITION
+                    ||c.getClientAudioSource()==MediaRecorder.AudioSource.UNPROCESSED)
+                    if(c.isClientSilenced()) return true;
+        }catch(Exception ignored){}
+        return false;
+    }
+
+    private void writeWav(File file,short[] samples)throws IOException{
+        int dataLen=samples.length*2;
+        // Remove only very low-frequency rumble before measuring/applying
+        // gain. This helps in a car and keeps speech from being
+        // under-amplified by road or desk vibration.
+        short[] filtered=new short[samples.length];
+        double previous=0.0,highPass=0.0;
+        double energy=0,peak=0;
+        for(int i=0;i<samples.length;i++){
+            double input=samples[i];
+            double hp=input-previous+0.98*highPass;
+            previous=input; highPass=hp;
+            int value=(int)Math.round(Math.max(-32768.0,Math.min(32767.0,hp)));
+            filtered[i]=(short)value;
+            double v=Math.abs((double)value);
+            energy+=v*v;
+            if(v>peak) peak=v;
+        }
+        double rms=Math.sqrt(energy/Math.max(1,samples.length));
+        // Voice-recognition input on this handset is clean but very quiet.
+        // Raise quiet chunks toward a useful speech RMS while limiting peaks
+        // to avoid clipping. VAD and timestamps still use original samples.
+        double gain=rms>1.0?Math.min(40.0,2600.0/rms):1.0;
+        if(peak*gain>30000.0) gain=30000.0/Math.max(peak,1.0);
+        Log.i("WhisperGain","rms="+Math.round(rms)+" peak="+Math.round(peak)+" gain="+String.format(Locale.US,"%.2f",gain));
+        try(FileOutputStream out=new FileOutputStream(file)){
+            out.write(new byte[]{'R','I','F','F'}); writeInt(out,36+dataLen); out.write(new byte[]{'W','A','V','E','f','m','t',' '});
+            writeInt(out,16); writeShort(out,(short)1); writeShort(out,(short)1); writeInt(out,16000); writeInt(out,32000); writeShort(out,(short)2); writeShort(out,(short)16);
+            out.write(new byte[]{'d','a','t','a'}); writeInt(out,dataLen);
+            for(short s:filtered){
+                int amplified=(int)Math.round(s*gain);
+                if(amplified>32767) amplified=32767;
+                if(amplified<-32768) amplified=-32768;
+                writeShort(out,(short)amplified);
+            }
+        }
+    }
+
+    /**
+     * Whisper can occasionally hallucinate a phrase repeatedly when a chunk
+     * contains weak/noisy speech. Preserve normal repetitions, but collapse a
+     * clearly pathological repeated phrase before writing the SRT.
+     */
+    private String cleanTranscription(String text){
+        if(text==null) return "";
+        text=text.replace("[BLANK_AUDIO]","").trim();
+        if(text.isEmpty()) return "";
+        String[] words=text.split("\\s+");
+        if(words.length<8) return text;
+        for(int n=Math.min(6,words.length/3);n>=2;n--){
+            for(int start=0;start+n*3<=words.length;start++){
+                int repeats=1;
+                while(start+(repeats+1)*n<=words.length && sameWords(words,start,start+repeats*n,n)) repeats++;
+                if(repeats>=3){
+                    StringBuilder out=new StringBuilder();
+                    for(int i=0;i<words.length;i++){
+                        if(i==start){
+                            if(out.length()>0) out.append(' ');
+                            for(int j=0;j<n;j++){if(j>0)out.append(' ');out.append(words[start+j]);}
+                            i=start+repeats*n-1;
+                        } else { if(out.length()>0)out.append(' ');out.append(words[i]); }
+                    }
+                    return out.toString().trim();
+                }
+            }
+        }
+        return text;
+    }
+
+    private void appendDecoded(WhisperDecoded decoded,long chunkStart,long chunkEnd,String fallback){
+        boolean wrote=false;
+        List<WhisperSegmentText> segments=decoded.getSegments();
+        if(segments!=null) for(WhisperSegmentText segment:segments){
+            String text=cleanTranscription(segment.getText());
+            if(text.isEmpty()) continue;
+            long start=chunkStart+Math.max(0,segment.getStartMs());
+            long end=chunkStart+Math.max(segment.getStartMs()+1,segment.getEndMs());
+            start=Math.min(start,chunkEnd);
+            end=Math.min(Math.max(start+1,end),chunkEnd);
+            appendAt(text,start,end);
+            wrote=true;
+        }
+        if(!wrote&&!fallback.isEmpty()) appendAt(fallback,chunkStart,chunkEnd);
+    }
+
+    private boolean sameWords(String[] words,int a,int b,int n){
+        for(int i=0;i<n;i++) if(!words[a+i].equalsIgnoreCase(words[b+i])) return false;
+        return true;
+    }
+
+    private boolean suspiciousLanguage(String text){
+        if(text==null||text.trim().split("\\s+").length<4) return false;
+        return languageScore(text,"sv")==0 && languageScore(text,"en")==0;
+    }
+
+    private boolean needsLanguageRetry(String text){
+        if(suspiciousLanguage(text)) return true;
+        return hasRepeatedPhrase(text);
+    }
+
+    private boolean hasRepeatedPhrase(String text){
+        if(text==null) return false;
+        String cleaned=text.toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö' ]"," ").trim();
+        if(cleaned.isEmpty()) return false;
+        String[] words=cleaned.split("\\s+");
+        if(words.length<8) return false;
+        // Require at least four repeated words. This catches Whisper loops without
+        // treating ordinary constructions such as "jag jag" as corruption.
+        for(int n=Math.min(6,words.length/2);n>=2;n--){
+            for(int start=0;start+n*2<=words.length;start++){
+                if(sameWords(words,start,start+n,n)){
+                    int repeated=n;
+                    int next=start+n;
+                    while(next+n<=words.length && sameWords(words,start,next,n)){
+                        repeated+=n;
+                        next+=n;
+                    }
+                    if(repeated>=4) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private int textQuality(String text,String language){
+        if(text==null||text.trim().isEmpty()) return Integer.MIN_VALUE/4;
+        String[] words=text.trim().split("\\s+");
+        int score=languageScore(text,language)*3;
+        score+=Math.min(6,words.length/8);
+        if(hasRepeatedPhrase(text)) score-=12;
+        return score;
+    }
+
+    private String stableLanguage(String text){
+        int sv=languageScore(text,"sv"), en=languageScore(text,"en");
+        if(sv>=2 && sv>en) return "sv";
+        if(en>=2 && en>sv) return "en";
+        return null;
+    }
+
+    private int languageScore(String text,String language){
+        String[] words=text.toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö' ]"," ").split("\\s+");
+        String[] markers="sv".equals(language)
+            ? new String[]{"och","det","är","att","jag","du","vi","den","som","en","ett","inte","för","med","på","till","ska","kan","här","där","svenska","hela","dagen","kommer","måste","väldigt","nu"}
+            : new String[]{"the","and","is","to","i","you","we","it","a","an","not","for","with","on","this","that","will","can","here","there","speaking","english","works","just","see","my","name","looking","forward","program","goodbye"};
+        int score=0;
+        for(String w:words) for(String marker:markers) if(w.equals(marker)){score++;break;}
+        return score;
+    }
+    private void writeInt(OutputStream o,int v)throws IOException{ o.write(v&255);o.write((v>>8)&255);o.write((v>>16)&255);o.write((v>>24)&255); }
+    private void writeShort(OutputStream o,short v)throws IOException{ o.write(v&255);o.write((v>>8)&255); }
+
+    private void runVosk(){
+        Recognizer svRec=null, enRec=null;
+        AudioRecord ar=null;
+        try{
+            File root=new File(getExternalFilesDir(null),"models");
+            File svDir=new File(root,"sv"), enDir=new File(root,"en");
+            if(!new File(svDir,"am/final.mdl").exists()) throw new IOException("Svensk modell saknas");
+            if(!new File(enDir,"am/final.mdl").exists()) throw new IOException("Engelsk modell saknas");
+            broadcast("STATUS","Laddar svensk + engelsk modell…");
+            svModel=new Model(svDir.getAbsolutePath());
+            enModel=new Model(enDir.getAbsolutePath());
+            svRec=new Recognizer(svModel,16000.0f);
+            enRec=new Recognizer(enModel,16000.0f);
+            sessionStart=System.currentTimeMillis();
+            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
+                "session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+".srt");
+            srt.getParentFile().mkdirs();
+            int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+            ar=createRecorder(Math.max(64000,min*2));
+            ar.startRecording();
+            short[] samples=new short[3200];
+            byte[] pcm=new byte[6400];
+            long lastUi=0;
+            double noiseRms=120.0;
+            int noiseChunks=0;
+            boolean speechSeen=false;
+            broadcast("STATUS","Lyssnar • svenska + English");
+            while(running){
+                int n=ar.read(samples,0,samples.length);
+                if(n<=0) continue;
+                double energy=0;
+                for(int k=0;k<n;k++){ double v=samples[k]; energy+=v*v; }
+                double rms=Math.sqrt(energy/Math.max(1,n));
+                if(!speechSeen && noiseChunks<30){
+                    noiseRms=(noiseRms*noiseChunks+rms)/(noiseChunks+1);
+                    noiseChunks++;
+                }
+                double speechThreshold=Math.max(450.0,noiseRms*2.8);
+                if(rms>speechThreshold) speechSeen=true;
+                for(int k=0;k<n;k++){ pcm[2*k]=(byte)(samples[k]&255); pcm[2*k+1]=(byte)((samples[k]>>8)&255); }
+                boolean svFinal=svRec.acceptWaveForm(pcm,n*2);
+                boolean enFinal=enRec.acceptWaveForm(pcm,n*2);
+                if(svFinal || enFinal){
+                    String text=choose(svRec.getResult(),enRec.getResult(),"text");
+                    if(speechSeen && !text.isEmpty()) append(text);
+                    speechSeen=false;
+                    broadcast("PARTIAL","");
+                } else if(System.currentTimeMillis()-lastUi>180){
+                    String text=speechSeen?choose(svRec.getPartialResult(),enRec.getPartialResult(),"partial"):"";
+                    broadcast("PARTIAL",text);
+                    lastUi=System.currentTimeMillis();
+                }
+            }
+        }catch(Exception e){ broadcast("STATUS","Fel: "+e.getMessage()); }
+        finally{
+            releaseAudioEffects();
+            if(ar!=null) try{ar.stop(); ar.release();}catch(Exception ignored){}
+            if(svRec!=null) try{svRec.close();}catch(Exception ignored){}
+            if(enRec!=null) try{enRec.close();}catch(Exception ignored){}
+            if(svModel!=null) try{svModel.close();}catch(Exception ignored){}
+            if(enModel!=null) try{enModel.close();}catch(Exception ignored){}
+        }
+    }
+
+    private String choose(String svJson,String enJson,String key){
+        String sv=parse(svJson,key), en=parse(enJson,key);
+        if(sv.isEmpty()) return en;
+        if(en.isEmpty()) return sv;
+        return score(svJson,sv)>score(enJson,en)?sv:en;
+    }
+
+    private double score(String json,String text){
+        Matcher m=Pattern.compile("\\\"conf\\\"\\s*:\\s*([0-9.]+)").matcher(json==null?"":json);
+        double sum=0; int count=0;
+        while(m.find()){ try{sum+=Double.parseDouble(m.group(1));count++;}catch(Exception ignored){} }
+        return count==0?0.25:sum/count;
+    }
+
+    private String parse(String json,String key){
+        Matcher m=Pattern.compile("\\\""+key+"\\\"\\s*:\\s*\\\"(.*?)\\\"").matcher(json==null?"":json);
+        if(!m.find()) return "";
+        return m.group(1).replace("\\\\\"","\\\"").replace("\\\\n"," ").trim();
+    }
+
+    private synchronized void append(String text){ appendAt(text,Math.max(0,System.currentTimeMillis()-sessionStart-2500),Math.max(0,System.currentTimeMillis()-sessionStart)); }
+    private synchronized void appendAt(String text,long start,long end){
+        try{
+            // VAD pre-roll and a new speech start can overlap by a few ms.
+            // SRT consumers expect monotonic, non-overlapping cues.
+            start=Math.max(0,Math.max(start,lastSrtEnd));
+            end=Math.max(start+1,end);
+            lastSrtEnd=end;
+            seq++;
+            String line=String.format(Locale.US,"%02d:%02d:%02d,%03d --> %02d:%02d:%02d,%03d\n%s\n\n",
+                start/3600000,(start/60000)%60,(start/1000)%60,start%1000,
+                end/3600000,(end/60000)%60,(end/1000)%60,end%1000,text);
+            try(FileOutputStream f=new FileOutputStream(srt,true)){ f.write(line.getBytes("UTF-8")); }
+            broadcast("FINAL",text);
+        }catch(Exception e){ broadcast("STATUS","Skrivfel: "+e.getMessage()); }
+    }
+
+    private void broadcast(String type,String text){
+        Intent i=new Intent("se.svahnen.transcribe.UPDATE"); i.setPackage(getPackageName());
+        i.putExtra("type",type); i.putExtra("text",text==null?"":text); sendBroadcast(i);
+    }
+
+    @Override public void onDestroy(){
+        running=false;
+        getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("capture_running",false).apply();
+        if(worker!=null) worker.interrupt();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        super.onDestroy();
+    }
+    @Override public IBinder onBind(Intent i){ return null; }
+}
