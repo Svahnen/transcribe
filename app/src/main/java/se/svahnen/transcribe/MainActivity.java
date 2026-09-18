@@ -186,7 +186,12 @@ public class MainActivity extends AppCompatActivity {
         Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"small":choice==1?"quality_full":choice==2?"quality":"realtime");ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar small kvalitetsmodell…":choice==1?"Startar base full…":choice==2?"Startar base q5…":"Startar snabb realtid…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
     }
 
-    private void batterySettings(){try{startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:"+getPackageName())));}catch(Exception e){startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}}
+    private void batterySettings(){
+        // OxygenOS 12 does not reliably resolve the package-specific request
+        // intent; the general list is stable and lets the user choose Transcribe.
+        try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}
+        catch(Exception e){try{startActivity(new Intent(Settings.ACTION_SETTINGS));}catch(Exception ignored){}}
+    }
     private void openFolder(){try{startActivity(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE));}catch(Exception ignored){}}
     private void speakDiagnostic(){
         status.setText("Spelar kontrollerad testfras…");
