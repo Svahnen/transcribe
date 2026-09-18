@@ -1,7 +1,7 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 
 android { namespace 'se.svahnen.transcribe'; compileSdk 35
-    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 102; versionName '0.10.2' }
+    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 103; versionName '0.10.3' }
     kotlinOptions { jvmTarget = '1.8' }
 }
 

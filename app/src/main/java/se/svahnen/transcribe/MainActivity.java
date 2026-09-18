@@ -149,7 +149,9 @@ public class MainActivity extends AppCompatActivity {
         };
         modelAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         modelMode.setAdapter(modelAdapter);
-        int savedMode=getSharedPreferences("settings",MODE_PRIVATE).getInt("model_choice",1);
+        // Base-q5 is the practical all-day default on older phones: it keeps
+        // close to realtime while small/base-full remain available manually.
+        int savedMode=getSharedPreferences("settings",MODE_PRIVATE).getInt("model_choice",2);
         modelMode.setSelection(Math.max(0,Math.min(3,savedMode)));
         modelMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(android.widget.AdapterView<?> p){}
