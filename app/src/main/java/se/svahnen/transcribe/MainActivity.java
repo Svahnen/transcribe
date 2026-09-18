@@ -125,7 +125,7 @@ public class MainActivity extends AppCompatActivity {
 
     private View buildHistoryPage(){
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,0);
-        LinearLayout intro=card();intro.addView(label("Lokala sessioner",18,white));intro.addView(label("SRT + Vibe-kompatibel JSON ligger på telefonen. Inga ljudfiler sparas.",13,muted));box.addView(intro,full(dp(88)));
+        LinearLayout intro=card();intro.addView(label("Lokala sessioner",18,white));intro.addView(label("SRT + Vibe-kompatibel JSON sparas i Documents/Transcribe. Inga ljudfiler sparas.",13,muted));box.addView(intro,full(dp(88)));
         history=label("",14,white);history.setPadding(dp(16),dp(12),dp(16),dp(12));history.setBackground(shape(panel,18));history.setMovementMethod(android.text.method.ScrollingMovementMethod.getInstance());ScrollView s=new ScrollView(this);s.setPadding(0,dp(12),0,dp(8));s.addView(history);box.addView(s,new LinearLayout.LayoutParams(-1,0,1));
         Button folder=actionButton("ÖPPNA FILMAPP",panel2);box.addView(folder,full(dp(50)));folder.setOnClickListener(v->openFolder());return box;
     }
@@ -165,7 +165,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout lang=card();lang.addView(label("Språk",16,white));lang.addView(label("Automatisk blandning av svenska och English.",13,muted));TextView chosen=label("SV + EN  •  AUTO",14,Color.rgb(93,190,164));chosen.setPadding(dp(4),dp(12),dp(4),0);lang.addView(chosen);box.addView(lang,new LinearLayout.LayoutParams(-1,-2));
         Button battery=actionButton("BATTERIOPTIMERING",panel2);box.addView(battery,full(dp(52)));battery.setOnClickListener(v->batterySettings());
         Button test=actionButton("TESTA MIKROFON MED TTS",panel2);box.addView(test,full(dp(52)));test.setOnClickListener(v->speakDiagnostic());
-        TextView privacy=label("PRIVAT LOKALT\nWhisper körs på telefonen. Text sparas som SRT i appens dokumentmapp.\n\nFörslag: håll telefonen ansluten till USB-ström vid heldagsbruk.",13,muted);privacy.setPadding(dp(8),dp(18),dp(8),dp(8));box.addView(privacy);return scroll;
+        TextView privacy=label("PRIVAT LOKALT\nWhisper körs på telefonen. Text sparas som SRT + JSON i Documents/Transcribe, läsbart över USB. Inga ljudfiler sparas.\n\nFörslag: håll telefonen ansluten till USB-ström vid heldagsbruk.",13,muted);privacy.setPadding(dp(8),dp(18),dp(8),dp(8));box.addView(privacy);return scroll;
     }
 
     private void showPage(int page){if(livePage==null)return;livePage.setVisibility(page==0?View.VISIBLE:View.GONE);historyPage.setVisibility(page==1?View.VISIBLE:View.GONE);settingsPage.setVisibility(page==2?View.VISIBLE:View.GONE);pageTitle.setText(page==0?"Live":page==1?"Historik":"Inställningar");if(page==1)refreshHistory();}

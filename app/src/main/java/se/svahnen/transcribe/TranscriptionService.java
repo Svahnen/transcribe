@@ -6,6 +6,9 @@ import android.os.*;
 import android.media.*;
 import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.content.ContentValues;
 import android.content.pm.ServiceInfo;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
@@ -26,6 +29,8 @@ public class TranscriptionService extends Service {
     private String modelMode="realtime";
     private File srt;
     private File json;
+    private Uri publicSrt;
+    private Uri publicJson;
     private final ArrayList<JsonSegment> jsonSegments=new ArrayList<>();
     private int seq=0;
     private long lastSrtEnd=0;
@@ -87,6 +92,8 @@ public class TranscriptionService extends Service {
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
             srt.getParentFile().mkdirs();
             jsonSegments.clear();
+            publicSrt=null;
+            publicJson=null;
             lastSrtEnd=0;
             writeJson();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
@@ -637,6 +644,7 @@ public class TranscriptionService extends Service {
                 start/3600000,(start/60000)%60,(start/1000)%60,start%1000,
                 end/3600000,(end/60000)%60,(end/1000)%60,end%1000,text);
             try(FileOutputStream f=new FileOutputStream(srt,true)){ f.write(line.getBytes("UTF-8")); }
+            syncPublicFile(srt,"application/x-subrip",false);
             jsonSegments.add(new JsonSegment(start/10,end/10,text,null));
             writeJson();
             broadcast("FINAL",text);
@@ -661,6 +669,38 @@ public class TranscriptionService extends Service {
         }
         out.append("\n  ]\n}\n");
         try(FileOutputStream f=new FileOutputStream(json)){f.write(out.toString().getBytes("UTF-8"));}
+        syncPublicFile(json,"application/json",true);
+    }
+
+    /**
+     * Mirror the small text files into shared Documents/Transcribe. The private
+     * copy remains the source of truth so a failed MTP/MediaStore write can
+     * never interrupt capture or lose a transcript.
+     */
+    private synchronized void syncPublicFile(File source,String mime,boolean isJson){
+        if(Build.VERSION.SDK_INT<29 || source==null || !source.exists()) return;
+        try{
+            Uri target=isJson?publicJson:publicSrt;
+            if(target==null){
+                ContentValues values=new ContentValues();
+                values.put(MediaStore.Files.FileColumns.DISPLAY_NAME,source.getName());
+                values.put(MediaStore.Files.FileColumns.MIME_TYPE,mime);
+                values.put(MediaStore.Files.FileColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOCUMENTS+"/Transcribe");
+                target=getContentResolver().insert(
+                    MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),values);
+                if(target==null) return;
+                if(isJson) publicJson=target; else publicSrt=target;
+            }
+            try(InputStream in=new FileInputStream(source);
+                OutputStream out=getContentResolver().openOutputStream(target,"wt")){
+                if(out==null) return;
+                byte[] buffer=new byte[4096]; int n;
+                while((n=in.read(buffer))!=-1) out.write(buffer,0,n);
+            }
+        }catch(Exception e){
+            Log.w("TranscribeFiles","Public copy unavailable: "+e.getMessage());
+        }
     }
 
     private String jsonEscape(String value){
