@@ -182,11 +182,16 @@ public class TranscriptionService extends Service {
                 // Use contrast against the live noise floor, not a large fixed
                 // absolute gate. The handset's speech path can put ordinary
                 // nearby speech only slightly above its measured floor.
-                double threshold=Math.max(35.0,noiseRms*1.20+14.0);
+                // The OnePlus microphone reports far-field speech at a much
+                // lower RMS than a desktop microphone. A 35-point floor made
+                // normal conversation wait for someone to speak loudly. Keep
+                // a small absolute floor, then scale with the live noise
+                // floor so road/fan noise still raises the gate naturally.
+                double threshold=Math.max(18.0,noiseRms*1.15+6.0);
                 // Once a chunk has started, keep quiet syllables inside it. A
                 // lower continuation threshold avoids chopping normal speech
                 // into many tiny files without making silence start a chunk.
-                double continueThreshold=Math.max(24.0,noiseRms*1.03+7.0);
+                double continueThreshold=Math.max(13.0,noiseRms*1.03+4.0);
                 long now=System.currentTimeMillis()-sessionStart;
                 // In a car or other noisy room, useful speech may not cross a
                 // high absolute gate even though it is clearly above the
@@ -305,8 +310,8 @@ public class TranscriptionService extends Service {
     /** Prefer Android's speech-processing path for far-field speech, then fall back. */
     private AudioRecord createRecorder(int bufferSize) throws IOException{
         int[] sources=Build.VERSION.SDK_INT>=24
-            ? new int[]{MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.MIC,
+            ? new int[]{MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.UNPROCESSED}
             : new int[]{MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION};
@@ -557,7 +562,7 @@ public class TranscriptionService extends Service {
                 // The phone's processed voice-recognition source is quiet
                 // (ordinary speech is often RMS 40–80), so a fixed 450 RMS
                 // gate made the Vosk fallback appear permanently paused.
-                double speechThreshold=Math.max(35.0,noiseRms*1.20+14.0);
+                double speechThreshold=Math.max(18.0,noiseRms*1.15+6.0);
                 if(rms>speechThreshold) speechSeen=true;
                 for(int k=0;k<n;k++){ pcm[2*k]=(byte)(samples[k]&255); pcm[2*k+1]=(byte)((samples[k]>>8)&255); }
                 boolean svFinal=svRec.acceptWaveForm(pcm,n*2);

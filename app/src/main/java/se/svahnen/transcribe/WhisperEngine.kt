@@ -20,10 +20,14 @@ class WhisperEngine private constructor(private val model: WhisperModel) {
 
     fun transcribeDetailed(wav: File, language: String): WhisperDecoded = runBlocking {
         withContext(Dispatchers.Default) {
+            // OxygenOS on the OnePlus 7T Pro kills long-running foreground
+            // services that sustain a high CPU percentage. Four native decoder
+            // threads keep the phone responsive and avoid the
+            // OxygenOS CPU watchdog while leaving useful base-q5 throughput.
             val result=Whisper.transcribe(
                 model,
                 wav.absolutePath,
-                WhisperConfig(language = language, translate = false, threads = 8, maxSegmentLength = 0, printTimestamps = false)
+                WhisperConfig(language = language, translate = false, threads = 4, maxSegmentLength = 0, printTimestamps = false)
             )
             WhisperDecoded(
                 result.text.trim(),

@@ -1,5 +1,6 @@
 .gradle/
 build/
+work/
 app/build/
 local.properties
 models/
