@@ -454,8 +454,8 @@ public class TranscriptionService extends Service {
         // debugging log, but are noise in a user's transcript (especially for
         // the imported loop's opening silence). Remove only standalone labels;
         // do not remove an ordinary spoken word such as "motor".
-        text=text.replaceAll("(?i)\\[(?:blank[_ ]audio|motor|music|noise|silence|inaudible|laughter|applause)\\]","").trim();
-        if(text.matches("(?i)^[\\s\\[\\](),.!?;:{}-]*(?:blank[_ ]audio|motor|music|noise|silence|inaudible|laughter|applause)[\\s\\[\\](),.!?;:{}-]*$")) return "";
+        text=text.replaceAll("(?i)\\[(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause)\\]","").trim();
+        if(text.matches("(?i)^[\\s\\[\\](),.!?;:{}-]*(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause)[\\s\\[\\](),.!?;:{}-]*$")) return "";
         // The multilingual model can emit non-speech glyphs for an isolated
         // weak/noisy file window. This app accepts Swedish and English only;
         // drop a cue that contains no Latin/Swedish letters before it reaches
@@ -710,9 +710,12 @@ public class TranscriptionService extends Service {
             double rms=Math.sqrt(energy/Math.max(1,block.length));
             double voiceRms=Math.sqrt(voiceEnergy/Math.max(1,block.length));
             if(!speechSeen&&noiseBlocks<10){noiseRms=(noiseRms*noiseBlocks+voiceRms)/(noiseBlocks+1);noiseBlocks++;}
-            double threshold=Math.max(18.0,noiseRms*1.15+6.0);
-            double continueThreshold=Math.max(13.0,noiseRms*1.03+4.0);
-            boolean above=voiceRms>threshold||(voiceRms>35.0&&voiceRms>noiseRms+20.0);
+            // Imported recordings can contain a quiet speaker or a language
+            // switch. Keep file VAD more sensitive than live VAD and let the
+            // multilingual model decide whether a weak window contains words.
+            double threshold=Math.max(12.0,noiseRms*1.08+4.0);
+            double continueThreshold=Math.max(9.0,noiseRms*1.02+2.0);
+            boolean above=voiceRms>threshold||(voiceRms>20.0&&voiceRms>noiseRms+8.0);
             if(above){
                 loudBlocks=Math.min(3,loudBlocks+1);
                 if(!speechSeen&&loudBlocks>=3){
@@ -747,7 +750,7 @@ public class TranscriptionService extends Service {
     private void transcribeFileChunk(WhisperEngine engine,short[] samples,long startMs,long endMs,String[] lastStableLanguage){
         double energy=0,peak=0;for(short sample:samples){double v=Math.abs((double)sample);energy+=v*v;peak=Math.max(peak,v);}
         double rms=Math.sqrt(energy/Math.max(1,samples.length));
-        if(peak<250||rms<35){Log.i("WhisperFile","skip weak chunk rms="+Math.round(rms));return;}
+        if(peak<120||rms<18){Log.i("WhisperFile","skip weak chunk rms="+Math.round(rms));return;}
         try{
             File wav=new File(getCacheDir(),"whisper-file.wav");writeWav(wav,samples);
             WhisperDecoded decoded=engine.transcribeDetailed(wav,"auto");
