@@ -230,6 +230,11 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     // natural Swedish/English speech needs far fewer tokens; the cap keeps a
     // hallucinated loop from building latency during an all-day session.
     params.max_tokens = 128;
+    // Live windows must never enter Whisper's temperature fallback ladder:
+    // on this older ARM phone a difficult/noisy window can otherwise retry
+    // several decoders and block the stream for minutes. VAD already filters
+    // non-speech; keep the deterministic greedy result and preserve latency.
+    params.temperature_inc = 0.0f;
     params.offset_ms = 0;
     // Each service window is independently VAD-aligned. Do not carry a
     // hallucinated phrase from one window into the next one, especially when
