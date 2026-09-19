@@ -38,6 +38,7 @@ public class TranscriptionService extends Service {
     private int seq=0;
     private long lastSrtEnd=0;
     private String lastTranscriptKey="";
+    private String lastTranscriptText="";
     private long lastTranscriptEnd=0;
     private long sessionStart;
     // Capture-quality counters are written into the session JSON. Dropped
@@ -155,6 +156,7 @@ public class TranscriptionService extends Service {
             publicJson=null;
             lastSrtEnd=0;
             lastTranscriptKey="";
+            lastTranscriptText="";
             lastTranscriptEnd=0;
             resetQualityCounters();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
@@ -373,13 +375,28 @@ public class TranscriptionService extends Service {
                         }
                     }
                     boolean maxed=active.size()>=maxChunkSamples && now-lastVoice<=1800;
+                    short[] overlapTail=null;
+                    if(maxed && "kroko".equals(modelMode)){
+                        // Preserve the final 800 ms when continuous speech is
+                        // cut at the 12-second limit. This gives the next
+                        // hypothesis enough acoustic context for a word that
+                        // straddles the boundary, without retaining raw audio
+                        // beyond the in-memory active window.
+                        int overlapSamples=Math.min(active.size(),16000*800/1000);
+                        overlapTail=new short[overlapSamples];
+                        for(int k=0;k<overlapSamples;k++)
+                            overlapTail[k]=active.get(active.size()-overlapSamples+k);
+                    }
                     active.clear(); preRoll.clear(); loudBlocks=0;
                     if(maxed){
                         // Continuous speech: immediately begin the next chunk.
                         // Waiting for two more VAD blocks here loses the first
                         // 400 ms of every chunk and hurts realtime continuity.
+                        if(overlapTail!=null){
+                            for(short sample:overlapTail) active.add(sample);
+                            chunkStart=Math.max(0,now-overlapTail.length*1000L/16000L);
+                        } else chunkStart=now;
                         speechSeen=true;
-                        chunkStart=now;
                         lastVoice=now;
                         strongBlocks=0; peakVoiceRms=0.0; startThreshold=threshold;
                     } else {
@@ -857,7 +874,7 @@ public class TranscriptionService extends Service {
             String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+"-import";
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptEnd=0; resetQualityCounters();
+            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
 
             extractor=new MediaExtractor();
             extractor.setDataSource(this,Uri.parse(inputFileUri),null);
@@ -1161,6 +1178,8 @@ public class TranscriptionService extends Service {
     private synchronized void append(String text){ appendAt(text,Math.max(0,System.currentTimeMillis()-sessionStart-2500),Math.max(0,System.currentTimeMillis()-sessionStart)); }
     private synchronized void appendAt(String text,long start,long end){
         try{
+            text=removeBoundaryOverlap(text);
+            if(text.isEmpty()) return;
             // VAD pre-roll and a new speech start can overlap by a few ms.
             // SRT consumers expect monotonic, non-overlapping cues.
             String key=text.toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö0-9]+"," ").trim();
@@ -1169,6 +1188,7 @@ public class TranscriptionService extends Service {
             end=Math.max(start+1,end);
             lastSrtEnd=end;
             if(key.length()>=12){lastTranscriptKey=key;lastTranscriptEnd=end;}
+            lastTranscriptText=text;
             seq++;
             String line=String.format(Locale.US,"%02d:%02d:%02d,%03d --> %02d:%02d:%02d,%03d\n%s\n\n",
                 start/3600000,(start/60000)%60,(start/1000)%60,start%1000,
@@ -1180,6 +1200,33 @@ public class TranscriptionService extends Service {
             writeJson();
             broadcast("FINAL",text);
         }catch(Exception e){ broadcast("STATUS","Skrivfel: "+e.getMessage()); }
+    }
+
+    /** Remove only a clear whole-word suffix/prefix overlap from adjacent
+     * hypotheses. A three-word minimum avoids changing ordinary repeated
+     * phrases while making the 800 ms continuous-speech context useful. */
+    private String removeBoundaryOverlap(String text){
+        if(text==null) return "";
+        String current=text.trim();
+        if(current.isEmpty()||lastTranscriptText==null||lastTranscriptText.trim().isEmpty()) return current;
+        String[] previous=lastTranscriptText.trim().split("\\s+");
+        String[] next=current.split("\\s+");
+        int max=Math.min(6,Math.min(previous.length,next.length));
+        for(int count=max;count>=3;count--){
+            boolean same=true;
+            for(int i=0;i<count;i++){
+                String a=previous[previous.length-count+i].toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö0-9']","");
+                String b=next[i].toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö0-9']","");
+                if(a.isEmpty()||!a.equals(b)){same=false;break;}
+            }
+            if(same){
+                if(count>=next.length) return "";
+                StringBuilder out=new StringBuilder();
+                for(int i=count;i<next.length;i++){if(out.length()>0)out.append(' ');out.append(next[i]);}
+                return out.toString().trim();
+            }
+        }
+        return current;
     }
 
     /** Vibe-compatible JSON: start/stop are centiseconds, speaker is optional. */
