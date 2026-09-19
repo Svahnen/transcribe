@@ -141,9 +141,9 @@ public class MainActivity extends AppCompatActivity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,dp(16));
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
-        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Base full ger bättre ordprecision; base q5 är snabbare för heldagsrealtid.",12,muted));
+        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Base full ger högst precision; base q8 är bättre balans för heldagsbruk.",12,muted));
         modelMode=new Spinner(this);
-        String[] modelLabels={"Kvalitet • base full (något efter)","Heldag • base q5 (realtid-ish)","Snabb • tiny q8 (lägre precision)"};
+        String[] modelLabels={"Kvalitet • base full (något efter)","Heldag • base q8 (bättre balans)","Snabb • tiny q8 (lägre precision)"};
         ArrayAdapter<String> modelAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,modelLabels){
             @Override public View getView(int position,View convertView,ViewGroup parent){
                 TextView v=(TextView)super.getView(position,convertView,parent);
@@ -263,7 +263,9 @@ public class MainActivity extends AppCompatActivity {
         try{
             byte[] bytes=java.nio.file.Files.readAllBytes(srtFile.toPath());
             String body=new String(bytes,"UTF-8");
-            TextView preview=label(body.isEmpty()?"(ingen text ännu)":body,15,white);
+            // AlertDialog uses a light platform surface on this phone. Keep the
+            // preview readable even though the rest of the app is dark themed.
+            TextView preview=label(body.isEmpty()?"(ingen text ännu)":body,15,Color.DKGRAY);
             preview.setPadding(dp(16),dp(12),dp(16),dp(12));
             preview.setTextIsSelectable(true);
             ScrollView scroll=new ScrollView(this);scroll.addView(preview);

@@ -333,7 +333,7 @@ public class TranscriptionService extends Service {
             : "quality_full".equals(modelMode)
             ? new String[]{"ggml-base.bin","ggml-base-q5_1.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality".equals(modelMode)
-            ? new String[]{"ggml-base-q5_1.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            ? new String[]{"ggml-base-q8_0.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : new String[]{"ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-base.bin","ggml-tiny.bin"};
         for(String name:names){
             File f=new File(getExternalFilesDir(null),"models/"+name);
@@ -603,16 +603,32 @@ public class TranscriptionService extends Service {
             long decodedSamples=0;
             boolean inputDone=false,outputDone=false;
             int idleAfterInput=0;
+            int emptyInputReads=0;
+            long inputFinishedAt=0;
             String[] lastStableLanguage={"sv"};
             while(running&&!outputDone){
+                if(inputDone && inputFinishedAt>0 && System.currentTimeMillis()-inputFinishedAt>20000){
+                    outputDone=true;
+                    break;
+                }
                 if(!inputDone){
                     int in=decoder.dequeueInputBuffer(10000);
                     if(in>=0){
                         ByteBuffer input=decoder.getInputBuffer(in);
                         if(input==null) continue;
                         input.clear(); int size=extractor.readSampleData(input,0);
-                        if(size<0){decoder.queueInputBuffer(in,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true;}
-                        else {long pts=extractor.getSampleTime();decoder.queueInputBuffer(in,0,size,Math.max(0,pts),0);extractor.advance();}
+                        if(size<=0){
+                            if(++emptyInputReads>=3){
+                                decoder.queueInputBuffer(in,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inputDone=true;inputFinishedAt=System.currentTimeMillis();
+                            } else {
+                                extractor.advance();
+                                decoder.queueInputBuffer(in,0,0,0,0);
+                            }
+                        } else {
+                            emptyInputReads=0;
+                            long pts=extractor.getSampleTime();decoder.queueInputBuffer(in,0,size,Math.max(0,pts),0);extractor.advance();
+                        }
                     }
                 }
                 int out=decoder.dequeueOutputBuffer(info,10000);
