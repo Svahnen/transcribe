@@ -177,6 +177,11 @@ public class MainActivity extends AppCompatActivity {
         });
         model.addView(modelMode);box.addView(model,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout lang=card();lang.addView(label("Språk",16,white));lang.addView(label("Endast svenska och English. Vid språkbyte gör Whisper ett nytt prov.",13,muted));TextView chosen=label("SV + EN  •  POLICY",14,Color.rgb(93,190,164));chosen.setPadding(dp(4),dp(12),dp(4),0);lang.addView(chosen);box.addView(lang,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout speakers=card();
+        speakers.addView(label("Talaridentifiering",16,white));
+        speakers.addView(label("Person 1 / Person 2 är ännu inte aktiverat i MVP. En riktig lokal talarmodell krävs för att etiketterna ska bli pålitliga; vi sparar hellre inga etiketter än felaktiga.",13,muted));
+        TextView headroom=label("CPU-marginal finns för en separat experimentell passering, men språkprecision och heldagsdrift prioriteras först.",12,accent);
+        headroom.setPadding(dp(4),dp(8),dp(4),0);speakers.addView(headroom);box.addView(speakers,new LinearLayout.LayoutParams(-1,-2));
         Button battery=actionButton("BATTERIOPTIMERING",panel2);box.addView(battery,full(dp(52)));battery.setOnClickListener(v->batterySettings());
         Button test=actionButton("TESTA MIKROFON MED TTS",panel2);box.addView(test,full(dp(52)));test.setOnClickListener(v->speakDiagnostic());
         TextView privacy=label("PRIVAT LOKALT\nTranskriberingen körs på telefonen. Text sparas som SRT + JSON i Documents/Transcribe, läsbart över USB eller filhantering. Inga ljudfiler sparas.\n\nFör heldagsbruk: tillåt obegränsad batterianvändning för appen och undvik direkt sol eller varm bil.",13,muted);privacy.setPadding(dp(8),dp(18),dp(8),dp(8));box.addView(privacy);return scroll;
@@ -259,13 +264,88 @@ public class MainActivity extends AppCompatActivity {
         }
         Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
         for(File f:fs){
-            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(dp(16),dp(13),dp(16),dp(13));row.setBackground(shape(panel,16));
-            TextView name=label("▸  "+f.getName(),15,white);name.setPadding(0,0,0,dp(4));row.addView(name);
-            TextView meta=label("SRT + JSON  •  "+Math.max(1,f.length()/1024)+" KB  •  tryck för att visa",12,muted);meta.setPadding(dp(2),0,0,0);row.addView(meta);
+            HistoryMeta h=readHistoryMeta(f);
+            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(dp(16),dp(14),dp(16),dp(14));row.setBackground(shape(panel,16));
+            LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout headingText=new LinearLayout(this);headingText.setOrientation(LinearLayout.VERTICAL);headingText.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            TextView date=label(h.dateLabel,17,white);date.setTypeface(Typeface.DEFAULT,Typeface.BOLD);date.setPadding(0,0,0,dp(3));headingText.addView(date);
+            TextView session=label("Session • "+h.timeLabel,12,muted);session.setPadding(0,0,0,0);headingText.addView(session);heading.addView(headingText);
+            TextView badge=label(h.qualityLabel,11,h.qualityGood?accent:Color.rgb(245,184,91));badge.setGravity(Gravity.CENTER);badge.setPadding(dp(8),0,dp(8),0);badge.setBackground(shape(h.qualityGood?Color.rgb(28,67,59):Color.rgb(76,59,29),20));heading.addView(badge,new LinearLayout.LayoutParams(-2,dp(30)));row.addView(heading);
+            TextView details=label(h.durationLabel+"  •  "+h.wordCount+" ord  •  "+Math.max(1,f.length()/1024)+" KB",12,muted);details.setPadding(dp(2),dp(9),0,dp(2));row.addView(details);
+            TextView preview=label(h.preview.isEmpty()?"(ingen text ännu)":"\""+h.preview+"\"",13,white);preview.setMaxLines(2);preview.setEllipsize(android.text.TextUtils.TruncateAt.END);preview.setPadding(dp(2),dp(3),0,dp(2));row.addView(preview);
+            TextView hint=label("SRT + JSON  •  tryck för att öppna hela transkriptet",11,muted);hint.setPadding(dp(2),dp(6),0,0);row.addView(hint);
             LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.setMargins(0,0,0,dp(9));historyList.addView(row,rp);
             row.setOnClickListener(v->showTranscript(f));
         }
     }
+
+    private static class HistoryMeta{
+        String dateLabel="Okänt datum",timeLabel="lokal session",durationLabel="okänd längd",preview="";
+        int wordCount=0; boolean qualityGood=true; String qualityLabel="✓ stabil";
+    }
+
+    private HistoryMeta readHistoryMeta(File srt){
+        HistoryMeta h=new HistoryMeta();
+        String body=readUtf8(srt);
+        java.util.regex.Matcher stamp=java.util.regex.Pattern.compile("(?m)^(\\d{2}:\\d{2}:\\d{2},\\d{3})\\s+-->\\s+(\\d{2}:\\d{2}:\\d{2},\\d{3})\\s*$").matcher(body);
+        long first=-1,last=-1;
+        while(stamp.find()){
+            if(first<0)first=parseSrtTime(stamp.group(1));
+            last=parseSrtTime(stamp.group(2));
+        }
+        // Use the SRT timeline from zero so an initial silence is not hidden
+        // from the user. This matches how a recording's duration is normally
+        // understood in a history view.
+        if(last>=0)h.durationLabel=formatDuration(last);
+        String[] blocks=body.split("\\r?\\n\\s*\\r?\\n");
+        StringBuilder preview=new StringBuilder();
+        for(String block:blocks){
+            String[] lines=block.trim().split("\\r?\\n");
+            if(lines.length<2)continue;
+            int textStart=lines[0].matches("\\d+")?2:1;
+            for(int i=textStart;i<lines.length;i++){
+                String line=lines[i].trim();
+                if(line.isEmpty()||line.matches("\\d{2}:\\d{2}:\\d{2},\\d{3}.*"))continue;
+                h.wordCount+=countWords(line);
+                if(preview.length()<180){if(preview.length()>0)preview.append(' ');preview.append(line);}
+            }
+        }
+        h.preview=preview.toString().replaceAll("\\s+"," ").trim();
+        if(h.preview.length()>180)h.preview=h.preview.substring(0,180).trim()+"…";
+        java.util.regex.Matcher fileStamp=java.util.regex.Pattern.compile("session-(\\d{8}-\\d{6})").matcher(srt.getName());
+        if(fileStamp.find()){
+            try{
+                Date d=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).parse(fileStamp.group(1));
+                h.dateLabel=new java.text.SimpleDateFormat("d MMMM yyyy",new Locale("sv","SE")).format(d);
+                h.timeLabel=new java.text.SimpleDateFormat("HH:mm",Locale.US).format(d);
+            }catch(Exception ignored){}
+        }
+        File json=new File(srt.getParentFile(),srt.getName().substring(0,srt.getName().length()-4)+".json");
+        String meta=readUtf8(json);
+        int dropped=number(meta,"queue_dropped_chunks");
+        int thermal=number(meta,"thermal_pause_events");
+        if(dropped>0){h.qualityGood=false;h.qualityLabel="⚠ "+dropped+" tappade";}
+        else if(thermal>0){h.qualityGood=false;h.qualityLabel="⚠ värmepaus";}
+        else if(!meta.isEmpty())h.qualityLabel="✓ inga tappade";
+        return h;
+    }
+
+    private String readUtf8(File f){
+        if(f==null||!f.isFile())return "";
+        try{return new String(java.nio.file.Files.readAllBytes(f.toPath()),"UTF-8");}catch(Exception e){return "";}
+    }
+    private int number(String body,String key){
+        if(body==null||body.isEmpty())return 0;
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("\\\""+key+"\\\"\\s*:\\s*(-?\\d+)").matcher(body);
+        return m.find()?Integer.parseInt(m.group(1)):0;
+    }
+    private int countWords(String s){
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("[\\p{L}\\p{N}]+(?:['’-][\\p{L}\\p{N}]+)*").matcher(s);int n=0;while(m.find())n++;return n;
+    }
+    private long parseSrtTime(String s){
+        try{String[] a=s.split("[:,]");return (((Long.parseLong(a[0])*60+Long.parseLong(a[1]))*60+Long.parseLong(a[2]))*1000)+Long.parseLong(a[3]);}catch(Exception e){return -1;}
+    }
+    private String formatDuration(long ms){long sec=Math.max(0,ms/1000);long min=sec/60;sec%=60;return min>0?min+" min "+sec+" sek":sec+" sek";}
 
     private void showTranscript(File srtFile){
         try{
@@ -277,7 +357,8 @@ public class MainActivity extends AppCompatActivity {
             preview.setPadding(dp(16),dp(12),dp(16),dp(12));
             preview.setTextIsSelectable(true);
             ScrollView scroll=new ScrollView(this);scroll.addView(preview);
-            new AlertDialog.Builder(this).setTitle(srtFile.getName()).setView(scroll).setPositiveButton("STÄNG",null).show();
+            HistoryMeta h=readHistoryMeta(srtFile);
+            new AlertDialog.Builder(this).setTitle("Transkript • "+h.dateLabel+" "+h.timeLabel).setView(scroll).setPositiveButton("STÄNG",null).show();
         }catch(Exception e){new AlertDialog.Builder(this).setTitle("Kunde inte läsa sessionen").setMessage(e.getMessage()).setPositiveButton("OK",null).show();}
     }
 
