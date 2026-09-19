@@ -141,9 +141,9 @@ public class MainActivity extends AppCompatActivity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,dp(16));
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
-        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Whisper ger högre kvalitet vid filimport men är tung på denna gamla telefon. Vosk-läget är en separat lågfördröjningsmotor för heldags-live.",12,muted));
+        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("SV + EN är appens språkpolicy. Kroko använder separata språkmodeller; Omnilingual finns kvar som snabb fallback utan hård språkspärr.",12,muted));
         modelMode=new Spinner(this);
-        String[] modelLabels={"Kvalitet • small q5 (filimport)","Heldag • base q8/q5 (Whisper)","Snabb • tiny q5/q8 (lägre precision)","Snabb live • Vosk (streaming)"};
+        String[] modelLabels={"Kvalitet • small q5 (filimport)","Heldag • base q8/q5 (Whisper)","Snabb • tiny q5/q8 (lägre precision)","Fallback • Omnilingual 300M (offline)","Snabb live • Kroko SV + EN","Reserv • Vosk (streaming)"};
         ArrayAdapter<String> modelAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,modelLabels){
             @Override public View getView(int position,View convertView,ViewGroup parent){
                 TextView v=(TextView)super.getView(position,convertView,parent);
@@ -164,11 +164,11 @@ public class MainActivity extends AppCompatActivity {
         SharedPreferences sp=getSharedPreferences("settings",MODE_PRIVATE);
         if(!sp.getBoolean("model_choices_v2",false)){
             int old=sp.getInt("model_choice",2);
-            int mapped=old==0?0:old==1?0:old==2?1:2;
+            int mapped=old==0?0:old==1?0:old==2?1:4;
             sp.edit().putInt("model_choice",mapped).putBoolean("model_choices_v2",true).apply();
         }
         int savedMode=sp.getInt("model_choice",1);
-        modelMode.setSelection(Math.max(0,Math.min(3,savedMode)));
+        modelMode.setSelection(Math.max(0,Math.min(5,savedMode)));
         modelMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(android.widget.AdapterView<?> p){}
             public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){
@@ -176,10 +176,10 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         model.addView(modelMode);box.addView(model,new LinearLayout.LayoutParams(-1,-2));
-        LinearLayout lang=card();lang.addView(label("Språk",16,white));lang.addView(label("Automatisk blandning av svenska och English.",13,muted));TextView chosen=label("SV + EN  •  AUTO",14,Color.rgb(93,190,164));chosen.setPadding(dp(4),dp(12),dp(4),0);lang.addView(chosen);box.addView(lang,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout lang=card();lang.addView(label("Språk",16,white));lang.addView(label("Endast svenska och English. Vid språkbyte gör Whisper ett nytt prov.",13,muted));TextView chosen=label("SV + EN  •  POLICY",14,Color.rgb(93,190,164));chosen.setPadding(dp(4),dp(12),dp(4),0);lang.addView(chosen);box.addView(lang,new LinearLayout.LayoutParams(-1,-2));
         Button battery=actionButton("BATTERIOPTIMERING",panel2);box.addView(battery,full(dp(52)));battery.setOnClickListener(v->batterySettings());
         Button test=actionButton("TESTA MIKROFON MED TTS",panel2);box.addView(test,full(dp(52)));test.setOnClickListener(v->speakDiagnostic());
-        TextView privacy=label("PRIVAT LOKALT\nWhisper körs på telefonen. Text sparas som SRT + JSON i Documents/Transcribe, läsbart över USB. Inga ljudfiler sparas.\n\nFörslag: håll telefonen ansluten till USB-ström vid heldagsbruk.",13,muted);privacy.setPadding(dp(8),dp(18),dp(8),dp(8));box.addView(privacy);return scroll;
+        TextView privacy=label("PRIVAT LOKALT\nTranskriberingen körs på telefonen. Text sparas som SRT + JSON i Documents/Transcribe, läsbart över USB. Inga ljudfiler sparas.\n\nFörslag: håll telefonen ansluten till USB-ström vid heldagsbruk.",13,muted);privacy.setPadding(dp(8),dp(18),dp(8),dp(8));box.addView(privacy);return scroll;
     }
 
     private void showPage(int page){if(livePage==null)return;livePage.setVisibility(page==0?View.VISIBLE:View.GONE);historyPage.setVisibility(page==1?View.VISIBLE:View.GONE);settingsPage.setVisibility(page==2?View.VISIBLE:View.GONE);pageTitle.setText(page==0?"Live":page==1?"Historik":"Inställningar");if(page==1)refreshHistory();}
@@ -199,7 +199,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void startCapture(){
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){ActivityCompat.requestPermissions(this,new String[]{Manifest.permission.RECORD_AUDIO},42);return;}
-        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"quality":modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar Whisper base q5/q8…":choice==1?"Startar Whisper base q5/q8…":choice==2?"Startar snabb Whisper tiny…":"Startar snabb Vosk streaming…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
+        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"quality":modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar Whisper base q5/q8…":choice==1?"Startar Whisper base q5/q8…":choice==2?"Startar snabb Whisper tiny…":choice==3?"Startar Omnilingual live…":choice==4?"Startar Kroko SV + EN…":"Startar Vosk streaming…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
     }
 
     private void pickAudio(){
@@ -219,7 +219,7 @@ public class MainActivity extends AppCompatActivity {
         ContextCompat.startForegroundService(this,i);setCaptureUi(true);showPage(0);status.setText("Importerar ljudfil…");sessionHint.setText("Fil bearbetas lokalt • ingen ljudkopia sparas");
     }
 
-    private String modelModeForChoice(int choice){return choice==0?"quality_full":choice==1?"quality":choice==2?"realtime":"vosk";}
+    private String modelModeForChoice(int choice){return choice==0?"quality_full":choice==1?"quality":choice==2?"realtime":choice==3?"sherpa":choice==4?"kroko":"vosk";}
 
     private void batterySettings(){
         // OxygenOS 12 does not reliably resolve the package-specific request

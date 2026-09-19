@@ -21,12 +21,12 @@ data class WhisperDecoded(val text: String, val segments: List<WhisperSegmentTex
 class WhisperEngine private constructor(
     private val context: WhisperContext,
     private val fastMode: Boolean
-) {
+) : TranscriptEngine {
     fun transcribe(wav: File): String = transcribeDetailed(wav, "auto").text
 
     fun transcribe(wav: File, language: String): String = transcribeDetailed(wav, language).text
 
-    fun transcribeDetailed(wav: File, language: String): WhisperDecoded = runBlocking {
+    override fun transcribeDetailed(wav: File, language: String): WhisperDecoded = runBlocking {
         withContext(Dispatchers.Default) {
             val audio = readPcm16Wav(wav)
             // The fast native profile deliberately omits timestamp tokens. The
@@ -40,7 +40,7 @@ class WhisperEngine private constructor(
         }
     }
 
-    fun close() = runBlocking { context.release() }
+    override fun close() = runBlocking { context.release() }
 
     companion object {
         fun open(context: Context, path: String, fastMode: Boolean = false): WhisperEngine =

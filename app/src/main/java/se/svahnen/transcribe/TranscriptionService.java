@@ -106,14 +106,20 @@ public class TranscriptionService extends Service {
         if(!running){
             running=true;
             File whisperFile=selectWhisperFile();
-            worker=new Thread("vosk".equals(modelMode)?this::runVosk:fileMode&&whisperFile.exists()?this::runFileWhisper:whisperFile.exists()?this::runWhisper:this::runVosk);
+            boolean sherpaAvailable="sherpa".equals(modelMode)&&selectSherpaModel().exists()&&selectSherpaTokens().exists();
+            boolean krokoAvailable="kroko".equals(modelMode)&&selectKrokoModelRoot().exists();
+            worker=new Thread("vosk".equals(modelMode)?this::runVosk:
+                fileMode&&whisperFile.exists()?this::runFileWhisper:
+                "kroko".equals(modelMode)&&krokoAvailable?this::runWhisper:
+                "sherpa".equals(modelMode)&&sherpaAvailable?this::runWhisper:
+                whisperFile.exists()?this::runWhisper:this::runVosk);
             worker.start();
         }
         return fileMode?START_NOT_STICKY:START_STICKY;
     }
 
     private void runWhisper(){
-        WhisperEngine engine=null;
+        TranscriptEngine engine=null;
         AudioRecord ar=null;
         ExecutorService infer=Executors.newSingleThreadExecutor();
         // Keep enough audio buffered for short CPU spikes.  The old capacity of
@@ -126,8 +132,19 @@ public class TranscriptionService extends Service {
         BlockingQueue<WhisperChunk> queue=new ArrayBlockingQueue<>(queueCapacity);
         try{
             File modelFile=selectWhisperFile();
-            broadcast("STATUS","Laddar Whisper multilingual • "+modelFile.getName());
-            engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),"realtime".equals(modelMode));
+            if("sherpa".equals(modelMode)){
+                File sherpaModel=selectSherpaModel();
+                File sherpaTokens=selectSherpaTokens();
+                broadcast("STATUS","Laddar Omnilingual CTC • "+sherpaModel.getName());
+                engine=SherpaEngine.Companion.open(sherpaModel,sherpaTokens,4);
+            } else if("kroko".equals(modelMode)){
+                File root=selectKrokoModelRoot();
+                broadcast("STATUS","Laddar språkstyrd Kroko SV + EN…");
+                engine=KrokoEngine.Companion.open(root,2);
+            } else {
+                broadcast("STATUS","Laddar Whisper multilingual • "+modelFile.getName());
+                engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),"realtime".equals(modelMode));
+            }
             sessionStart=System.currentTimeMillis();
             String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
@@ -144,9 +161,10 @@ public class TranscriptionService extends Service {
             ar=createRecorder(Math.max(64000,min*2));
             activeRecorder=ar;
             ar.startRecording();
-            final WhisperEngine activeEngine=engine;
+            final TranscriptEngine activeEngine=engine;
             infer.submit(()->{
                 String[] lastStableLanguage={"sv"};
+                int chunksSinceLanguageProbe=0;
                 try{
                     while(running || !queue.isEmpty()){
                         WhisperChunk c=queue.poll(500,TimeUnit.MILLISECONDS);
@@ -181,7 +199,16 @@ public class TranscriptionService extends Service {
                         File wav=new File(getCacheDir(),"whisper-live.wav");
                         writeWav(wav,c.samples);
                         long inferStart=System.currentTimeMillis();
-                        WhisperDecoded decoded=activeEngine.transcribeDetailed(wav,"auto");
+                        // Whisper supports an explicit language prompt. Probe with
+                        // auto periodically so a Swedish/English switch can be
+                        // noticed, then keep the next windows constrained to the
+                        // last verified language. Omnilingual CTC has no language
+                        // prompt; its language argument is intentionally ignored.
+                        String requestedLanguage="sherpa".equals(modelMode)||"kroko".equals(modelMode)||chunksSinceLanguageProbe>=2
+                            ?"auto":lastStableLanguage[0];
+                        if(!"sherpa".equals(modelMode)&&!"kroko".equals(modelMode)) chunksSinceLanguageProbe++;
+                        else chunksSinceLanguageProbe=0;
+                        WhisperDecoded decoded=activeEngine.transcribeDetailed(wav,requestedLanguage);
                         processedChunks++;
                         if(!hasSpeechEvidence(decoded)){
                             noSpeechChunks++;
@@ -191,7 +218,9 @@ public class TranscriptionService extends Service {
                             continue;
                         }
                         String text=cleanTranscription(decoded.getText());
-                        String correctionLanguage=(needsLanguageRetry(text)||unsupportedLanguageText(decoded.getDetectedLanguage(),text))?lastStableLanguage[0]:null;
+                        String correctionLanguage=(!"sherpa".equals(modelMode)&&!"kroko".equals(modelMode)
+                            && (needsLanguageRetry(text)||unsupportedLanguageText(decoded.getDetectedLanguage(),text)))
+                            ?lastStableLanguage[0]:null;
                         if(correctionLanguage!=null){
                             WhisperDecoded correctedDecoded=activeEngine.transcribeDetailed(wav,correctionLanguage);
                             String corrected=cleanTranscription(correctedDecoded.getText());
@@ -204,7 +233,10 @@ public class TranscriptionService extends Service {
                         }
                         String stable=stableLanguage(text);
                         if(stable!=null) lastStableLanguage[0]=stable;
-                        Log.i("WhisperTiming","chunkMs="+(c.endMs-c.startMs)+" inferenceMs="+(System.currentTimeMillis()-inferStart)+" chars="+text.length());
+                        String backend="sherpa".equals(modelMode)?"omnilingual":"kroko".equals(modelMode)?"kroko":"whisper";
+                        Log.i("TranscriptTiming","backend="+backend
+                            +" language="+requestedLanguage+" chunkMs="+(c.endMs-c.startMs)
+                            +" inferenceMs="+(System.currentTimeMillis()-inferStart)+" chars="+text.length());
                         wav.delete();
                         if(!text.isEmpty()) appendDecoded(decoded,c.startMs,c.endMs,text);
                     }
@@ -233,7 +265,8 @@ public class TranscriptionService extends Service {
             final int maxChunkSamples="realtime".equals(modelMode)?16000*4:16000*8;
             long lastMicStateCheck=0;
             boolean queueDropWarned=false;
-            broadcast("STATUS","Lyssnar • Whisper svenska + English");
+            broadcast("STATUS","Lyssnar • "+("sherpa".equals(modelMode)
+                ?"Omnilingual SV + EN-policy":"kroko".equals(modelMode)?"Kroko SV + EN":"Whisper låst till SV + EN"));
             while(running){
                 int n=ar.read(samples,0,samples.length); if(n<=0) continue;
                 double energy=0, voiceEnergy=0;
@@ -524,6 +557,18 @@ public class TranscriptionService extends Service {
         return new File(getExternalFilesDir(null),"models/ggml-tiny-q8_0.bin");
     }
 
+    private File selectSherpaModel(){
+        return new File(getExternalFilesDir(null),"models/omnilingual/model.int8.onnx");
+    }
+
+    private File selectSherpaTokens(){
+        return new File(getExternalFilesDir(null),"models/omnilingual/tokens.txt");
+    }
+
+    private File selectKrokoModelRoot(){
+        return new File(getExternalFilesDir(null),"models/kroko");
+    }
+
     /** Prefer the normal microphone path; it preserves more far-field level on
      * this OnePlus than VOICE_RECOGNITION, then fall back to processed input. */
     private AudioRecord createRecorder(int bufferSize) throws IOException{
@@ -646,6 +691,11 @@ public class TranscriptionService extends Service {
 
     private String cleanTranscription(String text){
         if(text==null) return "";
+        // Omnilingual CTC sometimes emits a Swedish-like word with Icelandic,
+        // Norwegian or accent glyphs (for example "børar"/"práta"). This is
+        // a conservative orthography cleanup only: it does not invent words,
+        // translate, or replace the raw acoustic result with an LLM guess.
+        text=normalizeLocaleGlyphs(text);
         // Whisper uses bracketed labels for non-speech. They are useful in a
         // debugging log, but are noise in a user's transcript (especially for
         // the imported loop's opening silence). Remove only standalone labels;
@@ -678,6 +728,24 @@ public class TranscriptionService extends Service {
             }
         }
         return text;
+    }
+
+    private String normalizeLocaleGlyphs(String text){
+        return text
+            .replace('á','a').replace('à','a').replace('â','a')
+            .replace('Á','A').replace('À','A').replace('Â','A')
+            .replace('é','e').replace('è','e').replace('ê','e')
+            .replace('É','E').replace('È','E').replace('Ê','E')
+            .replace('í','i').replace('ì','i').replace('î','i')
+            .replace('Í','I').replace('Ì','I').replace('Î','I')
+            .replace('ó','o').replace('ò','o').replace('ô','o')
+            .replace('Ó','O').replace('Ò','O').replace('Ô','O')
+            .replace('ú','u').replace('ù','u').replace('û','u')
+            .replace('Ú','U').replace('Ù','U').replace('Û','U')
+            .replace('ý','y').replace('ÿ','y').replace('Ý','Y')
+            .replace('ø','ö').replace('Ø','Ö').replace('æ','ä').replace('Æ','Ä')
+            .replace('œ','ö').replace('Œ','Ö').replace('ð','d').replace('Ð','D')
+            .replace('þ','t').replace('Þ','T');
     }
 
     private void appendDecoded(WhisperDecoded decoded,long chunkStart,long chunkEnd,String fallback){
