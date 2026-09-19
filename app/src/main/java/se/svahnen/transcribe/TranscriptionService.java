@@ -129,8 +129,13 @@ public class TranscriptionService extends Service {
                         // Whisper may invent a sentence when a very weak noise
                         // burst starts a chunk. Require a little more evidence
                         // before spending CPU and writing SRT.
-                        boolean probableSpeech=c.strongBlocks>=3
-                            || c.peakVoiceRms>=c.startThreshold*1.6;
+                        // A single quiet transient must not wake Whisper and
+                        // invent a sentence during long silence. Require
+                        // roughly one second of stable evidence, or a clearly
+                        // strong onset for a quiet speaker.
+                        boolean probableSpeech=(c.strongBlocks>=5
+                            && c.peakVoiceRms>=c.startThreshold*1.25)
+                            || c.peakVoiceRms>=c.startThreshold*2.2;
                         if(!probableSpeech){
                             Log.i("TranscribeVAD","discard weak chunk start="+c.startMs
                                 +" end="+c.endMs+" strongBlocks="+c.strongBlocks
@@ -181,7 +186,10 @@ public class TranscriptionService extends Service {
             // Give the multilingual base model more linguistic context.
             // Short cuts split sentences too often and hurt mixed-language
             // accuracy. Silence still closes a chunk early.
-            final int maxChunkSamples=16000*12;
+            // Eight seconds keeps a Swedish/English switch inside a smaller
+            // language-detection window while leaving enough CPU headroom for
+            // a full-day live stream on this older handset.
+            final int maxChunkSamples=16000*8;
             long lastMicStateCheck=0;
             boolean queueDropWarned=false;
             broadcast("STATUS","Lyssnar • Whisper svenska + English");
@@ -433,10 +441,11 @@ public class TranscriptionService extends Service {
             if(v>peak) peak=v;
         }
         double rms=Math.sqrt(energy/Math.max(1,samples.length));
-        // Voice-recognition input on this handset is clean but very quiet.
-        // Raise quiet chunks toward a useful speech RMS while limiting peaks
-        // to avoid clipping. VAD and timestamps still use original samples.
-        double gain=rms>1.0?Math.min(40.0,2600.0/rms):1.0;
+        // Voice-recognition input on this handset can be extremely quiet when
+        // speech comes from a nearby PC speaker. Raise quiet chunks into a
+        // useful Whisper range, then apply a hard peak limit so this does not
+        // turn into clipped audio. VAD and timestamps still use raw samples.
+        double gain=rms>1.0?Math.min(100.0,4800.0/rms):1.0;
         if(peak*gain>30000.0) gain=30000.0/Math.max(peak,1.0);
         Log.i("WhisperGain","rms="+Math.round(rms)+" peak="+Math.round(peak)+" gain="+String.format(Locale.US,"%.2f",gain));
         try(FileOutputStream out=new FileOutputStream(file)){
