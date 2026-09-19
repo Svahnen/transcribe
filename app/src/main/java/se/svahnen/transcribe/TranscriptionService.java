@@ -32,6 +32,7 @@ public class TranscriptionService extends Service {
     private String inputFileUri;
     private File srt;
     private File json;
+    private String sessionStatus="active";
     private Uri publicSrt;
     private Uri publicJson;
     private final ArrayList<JsonSegment> jsonSegments=new ArrayList<>();
@@ -119,6 +120,13 @@ public class TranscriptionService extends Service {
         return fileMode?START_NOT_STICKY:START_STICKY;
     }
 
+    /** Human-readable but collision-proof session names for local SRT/JSON pairs. */
+    private String newSessionName(String suffix){
+        String stamp=new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date());
+        String nonce=UUID.randomUUID().toString().substring(0,8);
+        return "session-"+stamp+"-"+nonce+(suffix==null?"":suffix);
+    }
+
     private void runWhisper(){
         TranscriptEngine engine=null;
         AudioRecord ar=null;
@@ -147,10 +155,11 @@ public class TranscriptionService extends Service {
                 engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),"realtime".equals(modelMode));
             }
             sessionStart=System.currentTimeMillis();
-            String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
+            String sessionName=newSessionName("");
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
             srt.getParentFile().mkdirs();
+            sessionStatus="active";
             jsonSegments.clear();
             publicSrt=null;
             publicJson=null;
@@ -431,6 +440,7 @@ public class TranscriptionService extends Service {
                     infer.shutdownNow();
                 }
             }else infer.shutdownNow();
+            sessionStatus=running?"interrupted":"completed";
             try{writeJson();}catch(Exception ignored){}
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
             if(!running) stopSelf();
@@ -871,10 +881,10 @@ public class TranscriptionService extends Service {
             broadcast("STATUS","Laddar Whisper för ljudfil • "+modelFile.getName());
             engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),false);
             sessionStart=System.currentTimeMillis();
-            String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+"-import";
+            String sessionName=newSessionName("-import");
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
+            srt.getParentFile().mkdirs(); sessionStatus="active"; jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
 
             extractor=new MediaExtractor();
             extractor.setDataSource(this,Uri.parse(inputFileUri),null);
@@ -972,10 +982,12 @@ public class TranscriptionService extends Service {
         }finally{
             if(decoder!=null)try{decoder.stop();decoder.release();}catch(Exception ignored){}
             if(extractor!=null)try{extractor.release();}catch(Exception ignored){}
+            sessionStatus="completed";
+            running=false;
             try{writeJson();}catch(Exception ignored){}
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
             inputFileUri=null; getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putBoolean("capture_running",false).apply();
-            running=false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf();
+            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf();
         }
     }
 
@@ -1100,8 +1112,7 @@ public class TranscriptionService extends Service {
             svRec=new Recognizer(svModel,16000.0f);
             enRec=new Recognizer(enModel,16000.0f);
             sessionStart=System.currentTimeMillis();
-            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
-                "session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+".srt");
+            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),newSessionName("")+".srt");
             srt.getParentFile().mkdirs();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
@@ -1233,7 +1244,7 @@ public class TranscriptionService extends Service {
     private synchronized void writeJson() throws IOException{
         if(json==null) return;
         StringBuilder out=new StringBuilder(256+jsonSegments.size()*96);
-        out.append("{\n  \"processing_time_sec\": ")
+        out.append("{\n  \"status\": \"").append(sessionStatus).append("\",\n  \"processing_time_sec\": ")
             .append(Math.max(0,(System.currentTimeMillis()-sessionStart)/1000L))
             .append(",\n  \"quality\": {\n")
             .append("    \"queue_dropped_chunks\": ").append(droppedQueueChunks)
@@ -1261,7 +1272,20 @@ public class TranscriptionService extends Service {
             out.append("}");
         }
         out.append("\n  ]\n}\n");
-        try(FileOutputStream f=new FileOutputStream(json)){f.write(out.toString().getBytes("UTF-8"));}
+        File temp=new File(json.getParentFile(),json.getName()+".tmp");
+        try(FileOutputStream f=new FileOutputStream(temp)){
+            f.write(out.toString().getBytes("UTF-8"));
+            f.flush();
+            f.getFD().sync();
+        }
+        try{
+            java.nio.file.Files.move(temp.toPath(),json.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        }catch(Exception atomicFailure){
+            if(!temp.renameTo(json)){
+                if(json.exists()&&!json.delete())throw new IOException("Kunde inte ersätta JSON");
+                if(!temp.renameTo(json))throw new IOException("Kunde inte ersätta JSON",atomicFailure);
+            }
+        }
         syncPublicFile(json,"application/json",true);
     }
 

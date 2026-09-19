@@ -6,14 +6,18 @@ import android.app.Dialog;
 import android.Manifest;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.*;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
@@ -31,6 +35,8 @@ public class MainActivity extends AppCompatActivity {
     private View livePage, historyPage, settingsPage;
     private LinearLayout pageHost;
     private LinearLayout historyList;
+    private EditText historySearch;
+    private TextView historyResultCount;
     private BroadcastReceiver updates;
     private TextToSpeech tts;
     private final int bg=Color.rgb(12,15,20), panel=Color.rgb(24,29,37), panel2=Color.rgb(31,38,48);
@@ -133,10 +139,15 @@ public class MainActivity extends AppCompatActivity {
     private View buildHistoryPage(){
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,0);
         LinearLayout intro=card();intro.addView(label("Lokala sessioner",18,white));intro.addView(label("SRT + Vibe-kompatibel JSON sparas i Documents/Transcribe. Inga ljudfiler sparas.",13,muted));intro.addView(label("MVP-läge: live-transkribering i bakgrunden.",12,accent));box.addView(intro,full(dp(104)));
+        historySearch=new EditText(this);historySearch.setSingleLine(true);historySearch.setTextSize(15);historySearch.setTextColor(white);historySearch.setHintTextColor(muted);historySearch.setHint("Sök i transkript, datum eller tid …");historySearch.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);historySearch.setPadding(dp(16),0,dp(16),0);historySearch.setBackground(shape(panel2,15));
+        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,dp(50));sp.setMargins(0,dp(10),0,0);box.addView(historySearch,sp);
+        historyResultCount=label("",12,muted);historyResultCount.setPadding(dp(4),dp(7),dp(4),0);box.addView(historyResultCount,full(dp(28)));
         historyList=new LinearLayout(this);historyList.setOrientation(LinearLayout.VERTICAL);historyList.setPadding(0,dp(12),0,dp(8));
         ScrollView s=new ScrollView(this);s.addView(historyList);box.addView(s,new LinearLayout.LayoutParams(-1,0,1));
         Button importAudio=actionButton("IMPORTERA LJUDFIL",panel2);box.addView(importAudio,full(dp(50)));importAudio.setOnClickListener(v->pickAudio());
-        Button folder=actionButton("ÖPPNA FILMAPP",panel2);box.addView(folder,full(dp(50)));folder.setOnClickListener(v->openFolder());return box;
+        Button folder=actionButton("ÖPPNA FILMAPP",panel2);box.addView(folder,full(dp(50)));folder.setOnClickListener(v->openFolder());
+        historySearch.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){refreshHistory();}public void afterTextChanged(Editable e){}});
+        return box;
     }
 
     private View buildSettingsPage(){
@@ -260,13 +271,18 @@ public class MainActivity extends AppCompatActivity {
         File d=getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
         File[] fs=d==null?null:d.listFiles((x,n)->n.endsWith(".srt"));
         if(fs==null||fs.length==0){
+            if(historyResultCount!=null)historyResultCount.setText("0 sessioner");
             TextView empty=label("Inga sessioner ännu\n\nStarta en session så visas SRT- och JSON-filerna här.",14,muted);
             empty.setPadding(dp(16),dp(20),dp(16),dp(20)); empty.setBackground(shape(panel,18)); historyList.addView(empty);
             return;
         }
         Arrays.sort(fs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+        String query=historySearch==null?"":historySearch.getText().toString().trim();
+        int shown=0;
         for(File f:fs){
             HistoryMeta h=readHistoryMeta(f);
+            if(!matchesHistory(h,f,query))continue;
+            shown++;
             LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(dp(16),dp(14),dp(16),dp(14));row.setBackground(shape(panel,16));
             LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout headingText=new LinearLayout(this);headingText.setOrientation(LinearLayout.VERTICAL);headingText.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
@@ -275,10 +291,74 @@ public class MainActivity extends AppCompatActivity {
             TextView badge=label(h.qualityLabel,11,h.qualityGood?accent:Color.rgb(245,184,91));badge.setGravity(Gravity.CENTER);badge.setPadding(dp(8),0,dp(8),0);badge.setBackground(shape(h.qualityGood?Color.rgb(28,67,59):Color.rgb(76,59,29),20));heading.addView(badge,new LinearLayout.LayoutParams(-2,dp(30)));row.addView(heading);
             TextView details=label(h.durationLabel+"  •  "+h.wordCount+" ord  •  "+Math.max(1,f.length()/1024)+" KB",12,muted);details.setPadding(dp(2),dp(9),0,dp(2));row.addView(details);
             TextView preview=label(h.preview.isEmpty()?"(ingen text ännu)":"\""+h.preview+"\"",13,white);preview.setMaxLines(2);preview.setEllipsize(android.text.TextUtils.TruncateAt.END);preview.setPadding(dp(2),dp(3),0,dp(2));row.addView(preview);
-            TextView hint=label("SRT + JSON  •  tryck för att öppna hela transkriptet",11,muted);hint.setPadding(dp(2),dp(6),0,0);row.addView(hint);
+            LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);actions.setPadding(0,dp(7),0,0);
+            TextView hint=label("SRT + JSON  •  tryck för att öppna",11,muted);hint.setPadding(dp(2),0,0,0);actions.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
+            Button delete=actionButton("RADERA",Color.rgb(76,45,48));delete.setTextSize(11);delete.setContentDescription("Radera "+h.dateLabel);actions.addView(delete,new LinearLayout.LayoutParams(dp(86),dp(38)));row.addView(actions);
             LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.setMargins(0,0,0,dp(9));historyList.addView(row,rp);
             row.setOnClickListener(v->showTranscript(f));
+            delete.setOnClickListener(v->confirmDelete(f,h));
         }
+        if(historyResultCount!=null)historyResultCount.setText(shown+" av "+fs.length+" sessioner"+(query.isEmpty()?"":" • fuzzy-sökning aktiv"));
+        if(shown==0){TextView empty=label("Inget matchade sökningen.\n\nProva ett namn, ett ord eller datum som 20260919.",14,muted);empty.setPadding(dp(16),dp(20),dp(16),dp(20));empty.setBackground(shape(panel,18));historyList.addView(empty);}
+    }
+
+    private boolean matchesHistory(HistoryMeta h,File file,String query){
+        if(query==null||query.trim().isEmpty())return true;
+        String hay=normalizeSearch(h.dateLabel+" "+h.timeLabel+" "+h.preview+" "+file.getName());
+        for(String token:normalizeSearch(query).split("\\s+")){
+            if(token.isEmpty())continue;
+            if(hay.contains(token))continue;
+            boolean close=false;
+            for(String word:hay.split("[^\\p{L}\\p{N}]+")){
+                if(!word.isEmpty()&&levenshtein(token,word)<=Math.max(1,Math.min(2,token.length()/4))){close=true;break;}
+            }
+            if(!close)return false;
+        }
+        return true;
+    }
+
+    private String normalizeSearch(String value){
+        if(value==null)return "";
+        String n=java.text.Normalizer.normalize(value.toLowerCase(new Locale("sv","SE")),java.text.Normalizer.Form.NFD);
+        return n.replaceAll("\\p{InCombiningDiacriticalMarks}+","");
+    }
+
+    private int levenshtein(String a,String b){
+        int[] prev=new int[b.length()+1],cur=new int[b.length()+1];
+        for(int j=0;j<=b.length();j++)prev[j]=j;
+        for(int i=1;i<=a.length();i++){
+            cur[0]=i;
+            for(int j=1;j<=b.length();j++)cur[j]=Math.min(Math.min(cur[j-1]+1,prev[j]+1),prev[j-1]+(a.charAt(i-1)==b.charAt(j-1)?0:1));
+            int[] swap=prev;prev=cur;cur=swap;
+        }
+        return prev[b.length()];
+    }
+
+    private void confirmDelete(File srt,HistoryMeta h){
+        new AlertDialog.Builder(this).setTitle("Radera session?").setMessage(h.dateLabel+" • "+h.timeLabel+"\n\nSRT och tillhörande JSON tas bort från telefonen. Det går inte att ångra.").setNegativeButton("AVBRYT",null).setPositiveButton("RADERA",(d,w)->deleteSession(srt)).show();
+    }
+
+    private void deleteSession(File srt){
+        if(srt==null||!srt.isFile())return;
+        String base=srt.getName().substring(0,srt.getName().length()-4);
+        File json=new File(srt.getParentFile(),base+".json");
+        boolean srtDeleted=srt.delete();
+        boolean jsonDeleted=!json.exists()||json.delete();
+        deletePublicFile(srt.getName());deletePublicFile(base+".json");
+        if(srtDeleted)Toast.makeText(this,jsonDeleted?"Session raderad":"SRT raderad, JSON kunde inte tas bort",Toast.LENGTH_SHORT).show();
+        else Toast.makeText(this,"Kunde inte radera sessionen",Toast.LENGTH_SHORT).show();
+        refreshHistory();
+    }
+
+    private void deletePublicFile(String displayName){
+        if(Build.VERSION.SDK_INT<29||displayName==null)return;
+        Uri files=MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        try(Cursor c=getContentResolver().query(files,new String[]{MediaStore.Files.FileColumns._ID},MediaStore.Files.FileColumns.DISPLAY_NAME+"=? AND "+MediaStore.Files.FileColumns.RELATIVE_PATH+"=?",new String[]{displayName,Environment.DIRECTORY_DOCUMENTS+"/Transcribe/"},null)){
+            if(c==null)return;
+            while(c.moveToNext()){
+                long id=c.getLong(0);getContentResolver().delete(ContentUris.withAppendedId(files,id),null,null);
+            }
+        }catch(Exception ignored){}
     }
 
     private static class HistoryMeta{
