@@ -143,7 +143,7 @@ public class MainActivity extends AppCompatActivity {
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
         LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Whisper ger högre kvalitet vid filimport men är tung på denna gamla telefon. Vosk-läget är en separat lågfördröjningsmotor för heldags-live.",12,muted));
         modelMode=new Spinner(this);
-        String[] modelLabels={"Kvalitet • small q5 (filimport)","Heldag • base q5/q8 (Whisper)","Snabb • tiny q5/q8 (lägre precision)","Snabb live • Vosk (streaming)"};
+        String[] modelLabels={"Kvalitet • small q5 (filimport)","Heldag • base q8/q5 (Whisper)","Snabb • tiny q5/q8 (lägre precision)","Snabb live • Vosk (streaming)"};
         ArrayAdapter<String> modelAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,modelLabels){
             @Override public View getView(int position,View convertView,ViewGroup parent){
                 TextView v=(TextView)super.getView(position,convertView,parent);

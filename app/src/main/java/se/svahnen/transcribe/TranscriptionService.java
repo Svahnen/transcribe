@@ -40,6 +40,17 @@ public class TranscriptionService extends Service {
     private String lastTranscriptKey="";
     private long lastTranscriptEnd=0;
     private long sessionStart;
+    // Capture-quality counters are written into the session JSON. Dropped
+    // words can never be known exactly because the audio was not decoded, so
+    // the JSON stores both the raw dropped duration and a clearly labelled
+    // words-per-second estimate.
+    private long droppedQueueChunks;
+    private long droppedQueueAudioMs;
+    private long estimatedDroppedWords;
+    private long weakVadChunks;
+    private long noSpeechChunks;
+    private long processedChunks;
+    private long recognizedWords;
     private AutomaticGainControl agc;
     private NoiseSuppressor noiseSuppressor;
     private boolean micSilenced;
@@ -97,7 +108,10 @@ public class TranscriptionService extends Service {
         // Keep enough audio buffered for short CPU spikes.  The old capacity of
         // two chunks could silently discard speech when Whisper took longer than
         // one chunk to decode, which is especially visible in long meetings.
-        int queueCapacity="small".equals(modelMode)?32:8;
+        // A cold Whisper graph can take tens of seconds on this handset.
+        // Keep a bounded in-memory runway while the warmup runs so speech is
+        // not immediately discarded; audio is never persisted to storage.
+        int queueCapacity=32;
         BlockingQueue<WhisperChunk> queue=new ArrayBlockingQueue<>(queueCapacity);
         try{
             File modelFile=selectWhisperFile();
@@ -114,15 +128,30 @@ public class TranscriptionService extends Service {
             lastSrtEnd=0;
             lastTranscriptKey="";
             lastTranscriptEnd=0;
-            writeJson();
+            resetQualityCounters();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
             activeRecorder=ar;
             ar.startRecording();
             final WhisperEngine activeEngine=engine;
+            Future<?> warmup=infer.submit(()->{
+                File wav=new File(getCacheDir(),"whisper-warmup.wav");
+                try{
+                    broadcast("STATUS","Förbereder Whisper • första starten kan ta en stund");
+                    // One short silent pass forces model/graph initialization
+                    // before the first real speech window reaches the worker.
+                    writeWav(wav,new short[16000*2]);
+                    activeEngine.transcribeDetailed(wav,"auto");
+                    broadcast("STATUS","Whisper redo • lyssnar på svenska + English");
+                }catch(Exception e){
+                    Log.w("WhisperWarmup","warmup failed",e);
+                    if(running) broadcast("STATUS","Whisper startar direkt • "+e.getClass().getSimpleName());
+                }finally{ wav.delete(); }
+            });
             infer.submit(()->{
                 String[] lastStableLanguage={"sv"};
                 try{
+                    try{ warmup.get(); }catch(Exception ignored){}
                     while(running || !queue.isEmpty()){
                         WhisperChunk c=queue.poll(500,TimeUnit.MILLISECONDS);
                         if(c==null) continue;
@@ -137,6 +166,7 @@ public class TranscriptionService extends Service {
                             && c.peakVoiceRms>=c.startThreshold*1.25)
                             || c.peakVoiceRms>=c.startThreshold*2.2;
                         if(!probableSpeech){
+                            weakVadChunks++;
                             Log.i("TranscribeVAD","discard weak chunk start="+c.startMs
                                 +" end="+c.endMs+" strongBlocks="+c.strongBlocks
                                 +" peakVoice="+Math.round(c.peakVoiceRms)
@@ -148,8 +178,11 @@ public class TranscriptionService extends Service {
                         writeWav(wav,c.samples);
                         long inferStart=System.currentTimeMillis();
                         WhisperDecoded decoded=activeEngine.transcribeDetailed(wav,"auto");
+                        processedChunks++;
                         if(!hasSpeechEvidence(decoded)){
-                            Log.i("WhisperVAD","discarded Whisper no-speech result");
+                            noSpeechChunks++;
+                            Log.i("WhisperVAD","discarded Whisper no-speech result text="
+                                +String.valueOf(decoded==null?"":decoded.getText()).replace('\n',' ').trim());
                             wav.delete();
                             continue;
                         }
@@ -189,10 +222,10 @@ public class TranscriptionService extends Service {
             // Eight seconds keeps a Swedish/English switch inside a smaller
             // language-detection window while leaving enough CPU headroom for
             // a full-day live stream on this older handset.
-            // Shorter windows reduce end-to-end latency on the older handset.
-            // The native live context is sized to match this four-second
-            // window; longer meeting/file imports keep their separate path.
-            final int maxChunkSamples=16000*4;
+            // The previous four-second test returned empty Whisper output on
+            // real speech. Restore the measured 8-second context so the
+            // multilingual decoder has enough language evidence.
+            final int maxChunkSamples=16000*8;
             long lastMicStateCheck=0;
             boolean queueDropWarned=false;
             broadcast("STATUS","Lyssnar • Whisper svenska + English");
@@ -277,14 +310,16 @@ public class TranscriptionService extends Service {
                 boolean end=speechSeen && ((now-lastVoice>1800 && active.size()>=16000*4)||(active.size()>=maxChunkSamples));
                 if(end){
                     short[] chunk=new short[active.size()]; for(int k=0;k<chunk.length;k++)chunk[k]=active.get(k);
-                    WhisperChunk next=new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold);
-                    if(!queue.offer(next)){
+                        WhisperChunk next=new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold);
+                        if(!queue.offer(next)){
                         // Never let a long meeting grow an unbounded latency
                         // tail. The base model is slower than continuous speech
                         // on this handset, so keep the newest audio and discard
                         // the oldest queued block when the bounded queue fills.
                         WhisperChunk skipped=queue.poll();
                         boolean accepted=queue.offer(next);
+                        if(skipped!=null) recordDroppedChunk(skipped);
+                        if(!accepted) recordDroppedChunk(next);
                         Log.w("WhisperQueue","backpressure; droppedOldest="
                             +(skipped==null?"none":skipped.startMs+"-"+skipped.endMs)
                             +" acceptedNewest="+accepted);
@@ -335,6 +370,7 @@ public class TranscriptionService extends Service {
                     infer.shutdownNow();
                 }
             }else infer.shutdownNow();
+            try{writeJson();}catch(Exception ignored){}
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
             if(!running) stopSelf();
         }
@@ -348,6 +384,22 @@ public class TranscriptionService extends Service {
         }
     }
 
+    private synchronized void resetQualityCounters(){
+        droppedQueueChunks=0; droppedQueueAudioMs=0; estimatedDroppedWords=0;
+        weakVadChunks=0; noSpeechChunks=0; processedChunks=0; recognizedWords=0;
+    }
+
+    private synchronized void recordDroppedChunk(WhisperChunk chunk){
+        if(chunk==null) return;
+        long duration=Math.max(0,chunk.endMs-chunk.startMs);
+        droppedQueueChunks++;
+        droppedQueueAudioMs+=duration;
+        // Conversational Swedish/English speech is commonly about 2–3 words
+        // per second. Keep this as an estimate, while preserving the exact
+        // dropped duration for a later, better estimator.
+        estimatedDroppedWords+=Math.max(1,Math.round(duration/1000.0*2.4));
+    }
+
     private File selectWhisperFile(){
         String[] names="small".equals(modelMode)
             ? new String[]{"ggml-small-q5_1.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
@@ -358,10 +410,9 @@ public class TranscriptionService extends Service {
             // fallback for stronger Android devices that carry the model.
             ? new String[]{"ggml-small-q5_1.bin","ggml-medium-q5_0.bin","ggml-base.bin","ggml-base-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality".equals(modelMode)
-            // Base-q5 is the heldag default: it is 57 MB on this handset and
-            // leaves more CPU headroom for a continuous stream. Keep q8 as a
-            // fallback for devices that do not have q5 installed.
-            ? new String[]{"ggml-base-q5_1.bin","ggml-base-q8_0.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            // Base-q8 was the best completed acoustic benchmark on this
+            // handset. Keep q5 as a fallback for lower-memory devices.
+            ? new String[]{"ggml-base-q8_0.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : new String[]{"ggml-tiny-q5_1.bin","ggml-tiny-q8_0.bin","ggml-base.bin","ggml-tiny.bin"};
         for(String name:names){
             File f=new File(getExternalFilesDir(null),"models/"+name);
@@ -629,7 +680,7 @@ public class TranscriptionService extends Service {
             String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+"-import";
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptEnd=0; writeJson();
+            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptEnd=0; resetQualityCounters();
 
             extractor=new MediaExtractor();
             extractor.setDataSource(this,Uri.parse(inputFileUri),null);
@@ -727,6 +778,7 @@ public class TranscriptionService extends Service {
         }finally{
             if(decoder!=null)try{decoder.stop();decoder.release();}catch(Exception ignored){}
             if(extractor!=null)try{extractor.release();}catch(Exception ignored){}
+            try{writeJson();}catch(Exception ignored){}
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
             inputFileUri=null; getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putBoolean("capture_running",false).apply();
             running=false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf();
@@ -802,7 +854,9 @@ public class TranscriptionService extends Service {
         try{
             File wav=new File(getCacheDir(),"whisper-file.wav");writeWav(wav,samples);
             WhisperDecoded decoded=engine.transcribeDetailed(wav,"auto");
+            processedChunks++;
             if(!hasSpeechEvidence(decoded)){
+                noSpeechChunks++;
                 Log.i("WhisperVAD","discarded file chunk with high no-speech probability");
                 wav.delete();
                 return;
@@ -945,6 +999,7 @@ public class TranscriptionService extends Service {
             try(FileOutputStream f=new FileOutputStream(srt,true)){ f.write(line.getBytes("UTF-8")); }
             syncPublicFile(srt,"application/x-subrip",false);
             jsonSegments.add(new JsonSegment(start/10,end/10,text,null));
+            recognizedWords+=wordCount(text);
             writeJson();
             broadcast("FINAL",text);
         }catch(Exception e){ broadcast("STATUS","Skrivfel: "+e.getMessage()); }
@@ -956,7 +1011,16 @@ public class TranscriptionService extends Service {
         StringBuilder out=new StringBuilder(256+jsonSegments.size()*96);
         out.append("{\n  \"processing_time_sec\": ")
             .append(Math.max(0,(System.currentTimeMillis()-sessionStart)/1000L))
-            .append(",\n  \"segments\": [\n");
+            .append(",\n  \"quality\": {\n")
+            .append("    \"queue_dropped_chunks\": ").append(droppedQueueChunks)
+            .append(",\n    \"queue_dropped_audio_sec\": ").append(String.format(Locale.US,"%.3f",droppedQueueAudioMs/1000.0))
+            .append(",\n    \"estimated_dropped_words\": ").append(estimatedDroppedWords)
+            .append(",\n    \"estimated_dropped_words_method\": \"dropped_audio_seconds_x_2.4\"")
+            .append(",\n    \"weak_vad_chunks\": ").append(weakVadChunks)
+            .append(",\n    \"no_speech_chunks\": ").append(noSpeechChunks)
+            .append(",\n    \"processed_chunks\": ").append(processedChunks)
+            .append(",\n    \"recognized_words\": ").append(recognizedWords)
+            .append("\n  },\n  \"segments\": [\n");
         for(int i=0;i<jsonSegments.size();i++){
             JsonSegment s=jsonSegments.get(i);
             if(i>0) out.append(",\n");
@@ -1015,6 +1079,13 @@ public class TranscriptionService extends Service {
             else out.append(c);
         }
         return out.toString();
+    }
+
+    private int wordCount(String value){
+        if(value==null) return 0;
+        String trimmed=value.trim();
+        if(trimmed.isEmpty()) return 0;
+        return trimmed.split("\\s+").length;
     }
 
     private static final class JsonSegment{
