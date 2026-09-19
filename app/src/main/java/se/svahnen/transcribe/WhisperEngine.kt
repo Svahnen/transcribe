@@ -9,7 +9,7 @@ import java.io.File
 import java.io.RandomAccessFile
 
 data class WhisperSegmentText(val startMs: Long, val endMs: Long, val text: String)
-data class WhisperDecoded(val text: String, val segments: List<WhisperSegmentText>)
+data class WhisperDecoded(val text: String, val segments: List<WhisperSegmentText>, val detectedLanguage: String = "")
 
 /** Local whisper.cpp bridge. It keeps the model on-device and returns segments
  * with timestamps while the service owns chunking, VAD and file output. */
@@ -22,7 +22,7 @@ class WhisperEngine private constructor(private val context: WhisperContext) {
         withContext(Dispatchers.Default) {
             val audio = readPcm16Wav(wav)
             val raw = context.transcribeData(audio, language.ifBlank { "auto" }, true)
-            parseTimestamped(raw)
+            parseTimestamped(raw, context.detectedLanguage())
         }
     }
 
@@ -38,14 +38,14 @@ private val timestampLine = Regex(
     "^\\[(\\d{2}:\\d{2}:\\d{2}\\.\\d{3}) --> (\\d{2}:\\d{2}:\\d{2}\\.\\d{3})]:?\\s*(.*)$"
 )
 
-private fun parseTimestamped(raw: String): WhisperDecoded {
+private fun parseTimestamped(raw: String, detectedLanguage: String): WhisperDecoded {
     val segments = raw.lineSequence().mapNotNull { line ->
         val match = timestampLine.matchEntire(line.trim()) ?: return@mapNotNull null
         val text = match.groupValues[3].trim()
         if (text.isEmpty()) return@mapNotNull null
         WhisperSegmentText(parseTimestamp(match.groupValues[1]), parseTimestamp(match.groupValues[2]), text)
     }.toList()
-    return WhisperDecoded(segments.joinToString(" ") { it.text }.trim(), segments)
+    return WhisperDecoded(segments.joinToString(" ") { it.text }.trim(), segments, detectedLanguage)
 }
 
 private fun parseTimestamp(value: String): Long {

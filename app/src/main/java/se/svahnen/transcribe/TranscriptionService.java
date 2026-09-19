@@ -139,14 +139,14 @@ public class TranscriptionService extends Service {
                         long inferStart=System.currentTimeMillis();
                         WhisperDecoded decoded=activeEngine.transcribeDetailed(wav,"auto");
                         String text=cleanTranscription(decoded.getText());
-                        String correctionLanguage=needsLanguageRetry(text)?lastStableLanguage[0]:null;
+                        String correctionLanguage=(needsLanguageRetry(text)||unsupportedLanguageText(decoded.getDetectedLanguage(),text))?lastStableLanguage[0]:null;
                         if(correctionLanguage!=null){
                             WhisperDecoded correctedDecoded=activeEngine.transcribeDetailed(wav,correctionLanguage);
                             String corrected=cleanTranscription(correctedDecoded.getText());
                             // Auto-detection can produce a fluent-looking loop of the same
                             // phrase, especially on Swedish speech. Only replace the first
-                            // pass when the forced-language pass is measurably healthier.
-                            if(textQuality(corrected,correctionLanguage) >= textQuality(text,correctionLanguage)+2
+                            // pass when the forced-language pass is at least as healthy.
+                            if(textQuality(corrected,correctionLanguage) >= textQuality(text,correctionLanguage)
                                 || (hasRepeatedPhrase(text) && !hasRepeatedPhrase(corrected)))
                             { text=corrected; decoded=correctedDecoded; }
                         }
@@ -509,6 +509,15 @@ public class TranscriptionService extends Service {
         return hasRepeatedPhrase(text);
     }
 
+    private boolean isSwedishEnglish(String language){
+        return "sv".equalsIgnoreCase(language)||"en".equalsIgnoreCase(language);
+    }
+
+    private boolean unsupportedLanguageText(String language,String text){
+        if(isSwedishEnglish(language)||text==null) return false;
+        return text.trim().split("\\s+").length>=4;
+    }
+
     private boolean hasRepeatedPhrase(String text){
         if(text==null) return false;
         String cleaned=text.toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö' ]"," ").trim();
@@ -737,10 +746,10 @@ public class TranscriptionService extends Service {
             File wav=new File(getCacheDir(),"whisper-file.wav");writeWav(wav,samples);
             WhisperDecoded decoded=engine.transcribeDetailed(wav,"auto");
             String text=cleanTranscription(decoded.getText());
-            String correctionLanguage=needsLanguageRetry(text)?lastStableLanguage[0]:null;
+            String correctionLanguage=(needsLanguageRetry(text)||unsupportedLanguageText(decoded.getDetectedLanguage(),text))?lastStableLanguage[0]:null;
             if(correctionLanguage!=null){
                 WhisperDecoded correctedDecoded=engine.transcribeDetailed(wav,correctionLanguage);String corrected=cleanTranscription(correctedDecoded.getText());
-                if(textQuality(corrected,correctionLanguage)>=textQuality(text,correctionLanguage)+2||(hasRepeatedPhrase(text)&&!hasRepeatedPhrase(corrected))){text=corrected;decoded=correctedDecoded;}
+                if(textQuality(corrected,correctionLanguage)>=textQuality(text,correctionLanguage)||(hasRepeatedPhrase(text)&&!hasRepeatedPhrase(corrected))){text=corrected;decoded=correctedDecoded;}
             }
             String stable=stableLanguage(text);if(stable!=null)lastStableLanguage[0]=stable;
             if(!text.isEmpty())appendDecoded(decoded,startMs,endMs,text);

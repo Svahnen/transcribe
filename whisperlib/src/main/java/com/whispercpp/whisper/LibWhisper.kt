@@ -50,6 +50,11 @@ class WhisperContext private constructor(private var ptr: Long) {
         }
     }
 
+    suspend fun detectedLanguage(): String = withContext(scope.coroutineContext) {
+        require(ptr != 0L)
+        WhisperLib.getDetectedLanguage(ptr)
+    }
+
     protected fun finalize() {
         runBlocking {
             release()
@@ -135,6 +140,7 @@ private class WhisperLib {
         external fun initContext(modelPath: String): Long
         external fun freeContext(contextPtr: Long)
         external fun fullTranscribe(contextPtr: Long, numThreads: Int, audioData: FloatArray, language: String)
+        external fun getDetectedLanguage(contextPtr: Long): String
         external fun getTextSegmentCount(contextPtr: Long): Int
         external fun getTextSegment(contextPtr: Long, index: Int): String
         external fun getTextSegmentT0(contextPtr: Long, index: Int): Long

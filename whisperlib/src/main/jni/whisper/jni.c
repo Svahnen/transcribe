@@ -221,6 +221,9 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     params.language = (language_chars == NULL || language_chars[0] == '\0') ? "auto" : language_chars;
     params.n_threads = num_threads;
     params.offset_ms = 0;
+    // Each service window is independently VAD-aligned. Do not carry a
+    // hallucinated phrase from one window into the next one, especially when
+    // Swedish and English alternate.
     params.no_context = true;
     params.single_segment = false;
 
@@ -245,6 +248,16 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_getTextSegmentCount(
     UNUSED(thiz);
     struct whisper_context *context = (struct whisper_context *) context_ptr;
     return whisper_full_n_segments(context);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_whispercpp_whisper_WhisperLib_00024Companion_getDetectedLanguage(
+        JNIEnv *env, jobject thiz, jlong context_ptr) {
+    UNUSED(thiz);
+    struct whisper_context *context = (struct whisper_context *) context_ptr;
+    const int language_id = whisper_full_lang_id(context);
+    const char *language = language_id >= 0 ? whisper_lang_str(language_id) : "";
+    return safe_new_string_utf8(env, language == NULL ? "" : language);
 }
 
 JNIEXPORT jstring JNICALL
