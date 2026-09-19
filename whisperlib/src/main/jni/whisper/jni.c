@@ -249,7 +249,7 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     // is much larger and needlessly runs the encoder over padded silence on
     // this older ARM handset. Keep a little headroom for the pre-roll while
     // cutting the encoder work for live mode.
-    params.audio_ctx = 512;
+    params.audio_ctx = 256;
 
     whisper_reset_timings(context);
 

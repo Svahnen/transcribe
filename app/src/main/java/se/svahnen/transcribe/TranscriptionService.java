@@ -189,7 +189,10 @@ public class TranscriptionService extends Service {
             // Eight seconds keeps a Swedish/English switch inside a smaller
             // language-detection window while leaving enough CPU headroom for
             // a full-day live stream on this older handset.
-            final int maxChunkSamples=16000*8;
+            // Shorter windows reduce end-to-end latency on the older handset.
+            // The native live context is sized to match this four-second
+            // window; longer meeting/file imports keep their separate path.
+            final int maxChunkSamples=16000*4;
             long lastMicStateCheck=0;
             boolean queueDropWarned=false;
             broadcast("STATUS","Lyssnar • Whisper svenska + English");
