@@ -2,11 +2,13 @@ package se.svahnen.transcribe;
 
 import android.app.AlertDialog;
 import android.app.ActivityManager;
+import android.app.Dialog;
 import android.Manifest;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
@@ -349,17 +351,72 @@ public class MainActivity extends AppCompatActivity {
 
     private void showTranscript(File srtFile){
         try{
-            byte[] bytes=java.nio.file.Files.readAllBytes(srtFile.toPath());
-            String body=new String(bytes,"UTF-8");
-            // AlertDialog uses a light platform surface on this phone. Keep the
-            // preview readable even though the rest of the app is dark themed.
-            TextView preview=label(body.isEmpty()?"(ingen text ännu)":body,15,Color.DKGRAY);
-            preview.setPadding(dp(16),dp(12),dp(16),dp(12));
-            preview.setTextIsSelectable(true);
-            ScrollView scroll=new ScrollView(this);scroll.addView(preview);
+            String body=readUtf8(srtFile);
             HistoryMeta h=readHistoryMeta(srtFile);
-            new AlertDialog.Builder(this).setTitle("Transkript • "+h.dateLabel+" "+h.timeLabel).setView(scroll).setPositiveButton("STÄNG",null).show();
+            List<TranscriptCue> cues=parseCues(body);
+            Dialog dialog=new Dialog(this);
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+            LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(16),dp(12),dp(16),dp(10));root.setBackgroundColor(bg);
+            LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView close=text("‹",38,white);close.setGravity(Gravity.CENTER);close.setContentDescription("Stäng transkript");top.addView(close,new LinearLayout.LayoutParams(dp(48),dp(52)));
+            LinearLayout heading=new LinearLayout(this);heading.setOrientation(LinearLayout.VERTICAL);heading.setPadding(dp(4),0,dp(8),0);heading.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            TextView headingTitle=label(h.dateLabel+" • "+h.timeLabel,19,white);headingTitle.setTypeface(Typeface.DEFAULT,Typeface.BOLD);headingTitle.setPadding(0,0,0,dp(3));heading.addView(headingTitle);
+            heading.addView(label(h.durationLabel+"  •  "+h.wordCount+" ord",12,muted));
+            top.addView(heading);
+            Button copy=actionButton("KOPIERA",panel2);copy.setTextSize(11);copy.setContentDescription("Kopiera transkript");top.addView(copy,new LinearLayout.LayoutParams(dp(96),dp(42)));
+            root.addView(top,new LinearLayout.LayoutParams(-1,dp(58)));
+            TextView sub=label("SRT + JSON  •  lokalt sparad  •  tryck tillbaka för historiken",12,muted);sub.setPadding(dp(52),0,0,dp(12));root.addView(sub);
+
+            LinearLayout cueList=new LinearLayout(this);cueList.setOrientation(LinearLayout.VERTICAL);cueList.setPadding(0,dp(2),0,dp(18));
+            if(cues.isEmpty()){
+                TextView empty=label("(ingen text ännu)",17,muted);empty.setPadding(dp(16),dp(22),dp(16),dp(22));empty.setBackground(shape(panel,16));cueList.addView(empty);
+            }else for(TranscriptCue cue:cues){
+                LinearLayout card=card();card.setPadding(dp(14),dp(11),dp(14),dp(12));
+                TextView time=label(cue.start+"  →  "+cue.end,12,accent);time.setTypeface(Typeface.DEFAULT,Typeface.BOLD);time.setPadding(0,0,0,dp(6));card.addView(time);
+                TextView transcript=label(cue.text,17,white);transcript.setTextIsSelectable(true);transcript.setLineSpacing(0,1.05f);transcript.setPadding(0,0,0,0);card.addView(transcript);
+                LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.setMargins(0,0,0,dp(10));cueList.addView(card,cp);
+            }
+            ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(cueList);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+            close.setOnClickListener(v->dialog.dismiss());
+            copy.setOnClickListener(v->copyTranscript(cues));
+            dialog.setContentView(root);dialog.show();
+            Window w=dialog.getWindow();
+            if(w!=null){w.setBackgroundDrawable(new ColorDrawable(bg));w.setLayout(-1,-1);w.setStatusBarColor(bg);w.setNavigationBarColor(bg);}
         }catch(Exception e){new AlertDialog.Builder(this).setTitle("Kunde inte läsa sessionen").setMessage(e.getMessage()).setPositiveButton("OK",null).show();}
+    }
+
+    private static class TranscriptCue{String start,end,text;TranscriptCue(String a,String b,String c){start=a;end=b;text=c;}}
+
+    private List<TranscriptCue> parseCues(String body){
+        List<TranscriptCue> out=new ArrayList<>();
+        if(body==null||body.trim().isEmpty())return out;
+        String[] blocks=body.split("\\r?\\n\\s*\\r?\\n");
+        for(String block:blocks){
+            String[] lines=block.trim().split("\\r?\\n");
+            if(lines.length<2)continue;
+            int timeLine=lines[0].matches("\\d+")?1:0;
+            if(timeLine>=lines.length||!lines[timeLine].contains("-->"))continue;
+            String[] times=lines[timeLine].split("\\s+-->\\s+");
+            if(times.length<2)continue;
+            StringBuilder text=new StringBuilder();
+            for(int i=timeLine+1;i<lines.length;i++){String line=lines[i].trim();if(!line.isEmpty()){if(text.length()>0)text.append(' ');text.append(line);}}
+            if(text.length()>0)out.add(new TranscriptCue(clock(times[0]),clock(times[1]),text.toString()));
+        }
+        return out;
+    }
+
+    private String clock(String value){
+        if(value==null)return "--:--";
+        String s=value.trim();
+        return s.length()>=8?s.substring(0,8):s;
+    }
+
+    private void copyTranscript(List<TranscriptCue> cues){
+        StringBuilder all=new StringBuilder();
+        for(TranscriptCue cue:cues){if(all.length()>0)all.append("\\n\\n");all.append(cue.text);}
+        ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(ClipData.newPlainText("Transcribe",all.toString()));
+        Toast.makeText(this,"Transkript kopierat",Toast.LENGTH_SHORT).show();
     }
 
     @Override protected void onDestroy(){if(updates!=null)unregisterReceiver(updates);if(tts!=null)tts.shutdown();super.onDestroy();}
