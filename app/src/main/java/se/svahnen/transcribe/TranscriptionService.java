@@ -59,8 +59,9 @@ public class TranscriptionService extends Service {
             modelMode=i.getStringExtra("model_mode");
             settings.edit().putString("model_mode",modelMode).apply();
         } else modelMode=settings.getString("model_mode","quality");
-        // Small remains disabled in the normal product build until its
-        // throughput is suitable for all-day operation.
+        // A legacy "small" value is redirected to the explicit quality mode;
+        // the UI keeps it out of the all-day path because its throughput is
+        // not suitable for continuous live speech.
         if("small".equals(modelMode)){
             modelMode="quality_full";
             settings.edit().putString("model_mode",modelMode).apply();
@@ -331,7 +332,7 @@ public class TranscriptionService extends Service {
         String[] names="small".equals(modelMode)
             ? new String[]{"ggml-small-q5_1.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality_full".equals(modelMode)
-            ? new String[]{"ggml-base.bin","ggml-base-q5_1.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            ? new String[]{"ggml-small-q5_1.bin","ggml-base.bin","ggml-base-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality".equals(modelMode)
             ? new String[]{"ggml-base-q8_0.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : new String[]{"ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-base.bin","ggml-tiny.bin"};
@@ -455,6 +456,11 @@ public class TranscriptionService extends Service {
         // do not remove an ordinary spoken word such as "motor".
         text=text.replaceAll("(?i)\\[(?:blank[_ ]audio|motor|music|noise|silence|inaudible|laughter|applause)\\]","").trim();
         if(text.matches("(?i)^[\\s\\[\\](),.!?;:{}-]*(?:blank[_ ]audio|motor|music|noise|silence|inaudible|laughter|applause)[\\s\\[\\](),.!?;:{}-]*$")) return "";
+        // The multilingual model can emit non-speech glyphs for an isolated
+        // weak/noisy file window. This app accepts Swedish and English only;
+        // drop a cue that contains no Latin/Swedish letters before it reaches
+        // SRT/JSON or the live preview.
+        if(!text.matches("(?s).*?[A-Za-zÅÄÖåäö].*")) return "";
         if(text.isEmpty()) return "";
         String[] words=text.split("\\s+");
         if(words.length<8) return text;

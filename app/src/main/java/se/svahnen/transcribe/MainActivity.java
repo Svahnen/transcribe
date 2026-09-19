@@ -141,9 +141,9 @@ public class MainActivity extends AppCompatActivity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,dp(16));
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
-        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Base full ger högst precision; base q8 är bättre balans för heldagsbruk.",12,muted));
+        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Small q5 ger högre precision vid filimport; base q8 är bättre balans för heldags-live.",12,muted));
         modelMode=new Spinner(this);
-        String[] modelLabels={"Kvalitet • base full (något efter)","Heldag • base q8 (bättre balans)","Snabb • tiny q8 (lägre precision)"};
+        String[] modelLabels={"Kvalitet • small q5 (filimport)","Heldag • base q8 (realtid)","Snabb • tiny q8 (lägre precision)"};
         ArrayAdapter<String> modelAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,modelLabels){
             @Override public View getView(int position,View convertView,ViewGroup parent){
                 TextView v=(TextView)super.getView(position,convertView,parent);
@@ -199,7 +199,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void startCapture(){
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){ActivityCompat.requestPermissions(this,new String[]{Manifest.permission.RECORD_AUDIO},42);return;}
-        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar base full…":choice==1?"Startar base q8…":"Startar snabb realtid…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
+        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"quality":modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar base q8 för live…":choice==1?"Startar base q8…":"Startar snabb realtid…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
     }
 
     private void pickAudio(){
