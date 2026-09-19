@@ -17,6 +17,8 @@ class KrokoEngine private constructor(
     private val en: OnlineRecognizer,
 ) : TranscriptEngine {
     private var lastLanguage = "sv"
+    private var englishEvidenceStreak = 0
+    private var swedishEvidenceStreak = 0
 
     override fun transcribeDetailed(wav: File, language: String): WhisperDecoded {
         val audio = readPcm16Wav(wav)
@@ -29,8 +31,23 @@ class KrokoEngine private constructor(
         // as "a", "to" and "there" in a poor English hypothesis from stealing
         // an otherwise good Swedish segment. Switching back is equally
         // hysteretic, so mixed meetings do not flap on every short chunk.
-        if (lastLanguage == "sv" && enScore >= 3 && enScore >= svScore + 2) lastLanguage = "en"
-        else if (lastLanguage == "en" && svScore >= 3 && svScore >= enScore + 2) lastLanguage = "sv"
+        if (lastLanguage == "sv") {
+            swedishEvidenceStreak = 0
+            if (enScore >= 4 && enScore >= svScore + 3) englishEvidenceStreak++
+            else englishEvidenceStreak = 0
+            if (englishEvidenceStreak >= 2) {
+                lastLanguage = "en"
+                englishEvidenceStreak = 0
+            }
+        } else {
+            englishEvidenceStreak = 0
+            if (svScore >= 4 && svScore >= enScore + 3) swedishEvidenceStreak++
+            else swedishEvidenceStreak = 0
+            if (swedishEvidenceStreak >= 2) {
+                lastLanguage = "sv"
+                swedishEvidenceStreak = 0
+            }
+        }
         val chosen = if (lastLanguage == "en") enText else svText
         if (chosen.isBlank()) return WhisperDecoded("", emptyList(), "")
         val durationMs = audio.size * 1000L / 16_000L

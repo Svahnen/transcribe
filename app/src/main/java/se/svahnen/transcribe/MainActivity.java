@@ -179,7 +179,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout lang=card();lang.addView(label("Språk",16,white));lang.addView(label("Endast svenska och English. Vid språkbyte gör Whisper ett nytt prov.",13,muted));TextView chosen=label("SV + EN  •  POLICY",14,Color.rgb(93,190,164));chosen.setPadding(dp(4),dp(12),dp(4),0);lang.addView(chosen);box.addView(lang,new LinearLayout.LayoutParams(-1,-2));
         Button battery=actionButton("BATTERIOPTIMERING",panel2);box.addView(battery,full(dp(52)));battery.setOnClickListener(v->batterySettings());
         Button test=actionButton("TESTA MIKROFON MED TTS",panel2);box.addView(test,full(dp(52)));test.setOnClickListener(v->speakDiagnostic());
-        TextView privacy=label("PRIVAT LOKALT\nTranskriberingen körs på telefonen. Text sparas som SRT + JSON i Documents/Transcribe, läsbart över USB. Inga ljudfiler sparas.\n\nFörslag: håll telefonen ansluten till USB-ström vid heldagsbruk.",13,muted);privacy.setPadding(dp(8),dp(18),dp(8),dp(8));box.addView(privacy);return scroll;
+        TextView privacy=label("PRIVAT LOKALT\nTranskriberingen körs på telefonen. Text sparas som SRT + JSON i Documents/Transcribe, läsbart över USB eller filhantering. Inga ljudfiler sparas.\n\nFör heldagsbruk: tillåt obegränsad batterianvändning för appen och undvik direkt sol eller varm bil.",13,muted);privacy.setPadding(dp(8),dp(18),dp(8),dp(8));box.addView(privacy);return scroll;
     }
 
     private void showPage(int page){if(livePage==null)return;livePage.setVisibility(page==0?View.VISIBLE:View.GONE);historyPage.setVisibility(page==1?View.VISIBLE:View.GONE);settingsPage.setVisibility(page==2?View.VISIBLE:View.GONE);pageTitle.setText(page==0?"Live":page==1?"Historik":"Inställningar");if(page==1)refreshHistory();}
@@ -222,9 +222,17 @@ public class MainActivity extends AppCompatActivity {
     private String modelModeForChoice(int choice){return choice==0?"quality_full":choice==1?"quality":choice==2?"realtime":choice==3?"sherpa":choice==4?"kroko":"vosk";}
 
     private void batterySettings(){
-        // OxygenOS 12 does not reliably resolve the package-specific request
-        // intent; the general list is stable and lets the user choose Transcribe.
-        try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}
+        // Try the package-specific request first so the user lands on the
+        // correct app. OxygenOS 12 may reject it; the general list is stable.
+        try{
+            PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
+            if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.M&&!pm.isIgnoringBatteryOptimizations(getPackageName())){
+                Intent request=new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                request.setData(Uri.parse("package:"+getPackageName()));
+                startActivity(request); return;
+            }
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        }
         catch(Exception e){try{startActivity(new Intent(Settings.ACTION_SETTINGS));}catch(Exception ignored){}}
     }
     private void openFolder(){try{startActivity(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE));}catch(Exception ignored){}}

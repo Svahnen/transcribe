@@ -255,14 +255,15 @@ public class TranscriptionService extends Service {
             // Give the multilingual base model more linguistic context.
             // Short cuts split sentences too often and hurt mixed-language
             // accuracy. Silence still closes a chunk early.
-            // Eight seconds keeps a Swedish/English switch inside a smaller
-            // language-detection window while leaving enough CPU headroom for
-            // a full-day live stream on this older handset.
+            // Kroko gets more context to avoid chopping sentence starts and
+            // ends. Its measured ~2.5 s/12 s throughput leaves headroom for
+            // this older handset while keeping live delay moderate.
             // Tiny is the only model that has returned within a minute on
             // this handset. Use shorter windows for its realtime profile so
             // the queue can recover instead of accumulating an 8-second
             // latency tail; quality mode keeps its separate 8-second path.
-            final int maxChunkSamples="realtime".equals(modelMode)?16000*4:16000*8;
+            final int maxChunkSamples="realtime".equals(modelMode)?16000*4
+                :"kroko".equals(modelMode)?16000*12:16000*8;
             long lastMicStateCheck=0;
             boolean queueDropWarned=false;
             broadcast("STATUS","Lyssnar • "+("sherpa".equals(modelMode)
@@ -305,7 +306,12 @@ public class TranscriptionService extends Service {
                 // normal conversation wait for someone to speak loudly. Keep
                 // a small absolute floor, then scale with the live noise
                 // floor so road/fan noise still raises the gate naturally.
-                double threshold=Math.max(18.0,noiseRms*1.15+6.0);
+                // Keep the start gate a little farther above a very quiet
+                // noise floor. With the old 18-point floor, slow room-noise
+                // drift could start a false chunk at voiceRms ~22 after a
+                // long silence. The continuation gate remains lower so quiet
+                // syllables inside real speech are not chopped.
+                double threshold=Math.max(24.0,noiseRms*1.20+8.0);
                 // Once a chunk has started, keep quiet syllables inside it. A
                 // lower continuation threshold avoids chopping normal speech
                 // into many tiny files without making silence start a chunk.
