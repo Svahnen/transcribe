@@ -212,9 +212,12 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
 
     // The below adapted from the Objective-C iOS sample
     struct whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    params.print_realtime = false;
+    // Keep the decoder settings that produced the last completed acoustic
+    // benchmark. The later no-timestamps/temperature-zero optimization made
+    // this handset return empty segments even when VAD saw strong speech.
+    params.print_realtime = true;
     params.print_progress = false;
-    params.print_timestamps = false;
+    params.print_timestamps = true;
     params.print_special = false;
     params.translate = false;
     // The live stream is intentionally bilingual.  Without a short language
@@ -226,31 +229,12 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     const char *language_chars = language_str == NULL ? NULL : (*env)->GetStringUTFChars(env, language_str, NULL);
     params.language = (language_chars == NULL || language_chars[0] == '\0') ? "auto" : language_chars;
     params.n_threads = num_threads;
-    // Bound pathological decoding on weak/noisy windows.  Eight seconds of
-    // natural Swedish/English speech needs far fewer tokens; the cap keeps a
-    // hallucinated loop from building latency during an all-day session.
-    params.max_tokens = 128;
-    // Live windows must never enter Whisper's temperature fallback ladder:
-    // on this older ARM phone a difficult/noisy window can otherwise retry
-    // several decoders and block the stream for minutes. VAD already filters
-    // non-speech; keep the deterministic greedy result and preserve latency.
-    params.temperature_inc = 0.0f;
     params.offset_ms = 0;
     // Each service window is independently VAD-aligned. Do not carry a
     // hallucinated phrase from one window into the next one, especially when
     // Swedish and English alternate.
     params.no_context = true;
     params.single_segment = false;
-    // The service owns chunk timestamps. Disallow timestamp tokens in the
-    // decoder so a short live window spends its budget on words instead of
-    // repeatedly considering timestamp positions.
-    params.no_timestamps = true;
-    // Live chunks are capped at eight seconds. The default Whisper context
-    // is much larger and needlessly runs the encoder over padded silence on
-    // this older ARM handset. Keep a little headroom for the pre-roll while
-    // cutting the encoder work for live mode.
-    params.audio_ctx = 256;
-
     whisper_reset_timings(context);
 
     LOGI("About to run whisper_full");

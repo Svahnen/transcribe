@@ -109,8 +109,8 @@ public class TranscriptionService extends Service {
         // two chunks could silently discard speech when Whisper took longer than
         // one chunk to decode, which is especially visible in long meetings.
         // A cold Whisper graph can take tens of seconds on this handset.
-        // Keep a bounded in-memory runway while the warmup runs so speech is
-        // not immediately discarded; audio is never persisted to storage.
+        // Keep a bounded in-memory runway while the first real window is
+        // decoded; audio is never persisted to storage.
         int queueCapacity=32;
         BlockingQueue<WhisperChunk> queue=new ArrayBlockingQueue<>(queueCapacity);
         try{
@@ -134,24 +134,9 @@ public class TranscriptionService extends Service {
             activeRecorder=ar;
             ar.startRecording();
             final WhisperEngine activeEngine=engine;
-            Future<?> warmup=infer.submit(()->{
-                File wav=new File(getCacheDir(),"whisper-warmup.wav");
-                try{
-                    broadcast("STATUS","Förbereder Whisper • första starten kan ta en stund");
-                    // One short silent pass forces model/graph initialization
-                    // before the first real speech window reaches the worker.
-                    writeWav(wav,new short[16000*2]);
-                    activeEngine.transcribeDetailed(wav,"auto");
-                    broadcast("STATUS","Whisper redo • lyssnar på svenska + English");
-                }catch(Exception e){
-                    Log.w("WhisperWarmup","warmup failed",e);
-                    if(running) broadcast("STATUS","Whisper startar direkt • "+e.getClass().getSimpleName());
-                }finally{ wav.delete(); }
-            });
             infer.submit(()->{
                 String[] lastStableLanguage={"sv"};
                 try{
-                    try{ warmup.get(); }catch(Exception ignored){}
                     while(running || !queue.isEmpty()){
                         WhisperChunk c=queue.poll(500,TimeUnit.MILLISECONDS);
                         if(c==null) continue;
