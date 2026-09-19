@@ -55,9 +55,20 @@ public class TranscriptionService extends Service {
     private NoiseSuppressor noiseSuppressor;
     private boolean micSilenced;
     private volatile AudioRecord activeRecorder;
+    private PowerManager powerManager;
+    private volatile boolean thermalPauseInference;
+    private long thermalPauseStartedMs;
+    private long thermalPausedMs;
+    private long thermalPauseEvents;
+    private int maxThermalStatus;
+    private float maxBatteryTemperatureC;
+    private float maxSkinTemperatureC;
+    private float maxCpuTemperatureC;
+    private long lastThermalCheckMs;
 
     @Override public void onCreate(){
         super.onCreate();
+        powerManager=(PowerManager)getSystemService(POWER_SERVICE);
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CH,"Transkribering",NotificationManager.IMPORTANCE_LOW));
     }
@@ -140,6 +151,14 @@ public class TranscriptionService extends Service {
                     while(running || !queue.isEmpty()){
                         WhisperChunk c=queue.poll(500,TimeUnit.MILLISECONDS);
                         if(c==null) continue;
+                        // Do not keep burning CPU while Android reports severe
+                        // thermal pressure. The capture loop remains alive,
+                        // but this in-memory chunk is intentionally dropped so
+                        // latency cannot grow without bound during cooling.
+                        if(thermalPauseRequired()){
+                            recordDroppedChunk(c);
+                            continue;
+                        }
                         // Whisper may invent a sentence when a very weak noise
                         // burst starts a chunk. Require a little more evidence
                         // before spending CPU and writing SRT.
@@ -207,10 +226,11 @@ public class TranscriptionService extends Service {
             // Eight seconds keeps a Swedish/English switch inside a smaller
             // language-detection window while leaving enough CPU headroom for
             // a full-day live stream on this older handset.
-            // The previous four-second test returned empty Whisper output on
-            // real speech. Restore the measured 8-second context so the
-            // multilingual decoder has enough language evidence.
-            final int maxChunkSamples=16000*8;
+            // Tiny is the only model that has returned within a minute on
+            // this handset. Use shorter windows for its realtime profile so
+            // the queue can recover instead of accumulating an 8-second
+            // latency tail; quality mode keeps its separate 8-second path.
+            final int maxChunkSamples="realtime".equals(modelMode)?16000*4:16000*8;
             long lastMicStateCheck=0;
             boolean queueDropWarned=false;
             broadcast("STATUS","Lyssnar • Whisper svenska + English");
@@ -372,6 +392,104 @@ public class TranscriptionService extends Service {
     private synchronized void resetQualityCounters(){
         droppedQueueChunks=0; droppedQueueAudioMs=0; estimatedDroppedWords=0;
         weakVadChunks=0; noSpeechChunks=0; processedChunks=0; recognizedWords=0;
+        thermalPausedMs=0; thermalPauseEvents=0; maxThermalStatus=0;
+        maxBatteryTemperatureC=0; maxSkinTemperatureC=0; maxCpuTemperatureC=0;
+        thermalPauseInference=false;
+        thermalPauseStartedMs=0; lastThermalCheckMs=0;
+    }
+
+    /**
+     * Thermal governor for all-day capture. Android's thermal status is the
+     * primary signal; the OnePlus 7T Pro also exposes a skin-therm sysfs
+     * sensor that is more useful than the public status on this handset.
+     * Severe status, skin >=40 C, CPU >=90 C, or battery >=43 C pauses native
+     * inference. Resume is hysteretic so the worker does not flap around a
+     * threshold while the phone is cooling.
+     */
+    private boolean thermalPauseRequired(){
+        long now=System.currentTimeMillis();
+        if(now-lastThermalCheckMs<2000) return thermalPauseInference;
+        lastThermalCheckMs=now;
+        int status=PowerManager.THERMAL_STATUS_NONE;
+        if(Build.VERSION.SDK_INT>=29 && powerManager!=null){
+            try{ status=powerManager.getCurrentThermalStatus(); }catch(Exception ignored){}
+        }
+        float batteryC=readBatteryTemperatureC();
+        ThermalReadings readings=readThermalZones();
+        if(status>maxThermalStatus) maxThermalStatus=status;
+        if(batteryC>maxBatteryTemperatureC) maxBatteryTemperatureC=batteryC;
+        if(readings.skinC>maxSkinTemperatureC) maxSkinTemperatureC=readings.skinC;
+        if(readings.cpuC>maxCpuTemperatureC) maxCpuTemperatureC=readings.cpuC;
+        boolean hotEnough=status>=PowerManager.THERMAL_STATUS_SEVERE
+            || batteryC>=43.0f || readings.skinC>=40.0f || readings.cpuC>=90.0f;
+        boolean coolEnough=status<=PowerManager.THERMAL_STATUS_LIGHT
+            && (batteryC<=0 || batteryC<=40.5f)
+            && (readings.skinC<=0 || readings.skinC<=37.0f)
+            && (readings.cpuC<=0 || readings.cpuC<=75.0f);
+        if(!thermalPauseInference && hotEnough){
+            thermalPauseInference=true;
+            thermalPauseStartedMs=now;
+            thermalPauseEvents++;
+            broadcast("STATUS","Värme pausade Whisper • kyler ned telefonen");
+            Log.w("TranscribeThermal","pause status="+status+" batteryC="+batteryC
+                +" skinC="+readings.skinC+" cpuC="+readings.cpuC);
+        } else if(thermalPauseInference && coolEnough){
+            thermalPauseInference=false;
+            if(thermalPauseStartedMs>0) thermalPausedMs+=Math.max(0,now-thermalPauseStartedMs);
+            thermalPauseStartedMs=0;
+            broadcast("STATUS","Telefonen svalare • återupptar Whisper");
+            Log.i("TranscribeThermal","resume status="+status+" batteryC="+batteryC
+                +" skinC="+readings.skinC+" cpuC="+readings.cpuC);
+        }
+        return thermalPauseInference;
+    }
+
+    private float readBatteryTemperatureC(){
+        try{
+            Intent battery=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if(battery==null) return 0;
+            int tenths=battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);
+            return tenths==Integer.MIN_VALUE?0:tenths/10.0f;
+        }catch(Exception ignored){ return 0; }
+    }
+
+    private static final class ThermalReadings{
+        final float skinC,cpuC;
+        ThermalReadings(float skin,float cpu){skinC=skin;cpuC=cpu;}
+    }
+
+    /** Read the vendor sensors without a privileged thermal-service API. */
+    private ThermalReadings readThermalZones(){
+        float skin=0,cpu=0;
+        try{
+            File root=new File("/sys/class/thermal");
+            File[] zones=root.listFiles();
+            if(zones!=null) for(File zone:zones){
+                if(!zone.getName().startsWith("thermal_zone")) continue;
+                String type=readSmallFile(new File(zone,"type")).toLowerCase(Locale.ROOT);
+                String raw=readSmallFile(new File(zone,"temp"));
+                if(type.isEmpty()||raw.isEmpty()) continue;
+                float value=Float.parseFloat(raw.trim());
+                // Qualcomm exposes most thermal sensors in milli-degrees.
+                if(Math.abs(value)>200) value/=1000.0f;
+                if(type.contains("skin-therm")) skin=Math.max(skin,value);
+                if(type.startsWith("cpu-")&&type.endsWith("-usr")) cpu=Math.max(cpu,value);
+            }
+        }catch(Exception ignored){}
+        return new ThermalReadings(skin,cpu);
+    }
+
+    private String readSmallFile(File file){
+        try(BufferedReader r=new BufferedReader(new FileReader(file))){
+            String line=r.readLine(); return line==null?"":line;
+        }catch(Exception ignored){ return ""; }
+    }
+
+    private synchronized long totalThermalPausedMs(){
+        long total=thermalPausedMs;
+        if(thermalPauseInference && thermalPauseStartedMs>0)
+            total+=Math.max(0,System.currentTimeMillis()-thermalPauseStartedMs);
+        return total;
     }
 
     private synchronized void recordDroppedChunk(WhisperChunk chunk){
@@ -1005,6 +1123,12 @@ public class TranscriptionService extends Service {
             .append(",\n    \"no_speech_chunks\": ").append(noSpeechChunks)
             .append(",\n    \"processed_chunks\": ").append(processedChunks)
             .append(",\n    \"recognized_words\": ").append(recognizedWords)
+            .append(",\n    \"thermal_pause_events\": ").append(thermalPauseEvents)
+            .append(",\n    \"thermal_paused_sec\": ").append(String.format(Locale.US,"%.3f",totalThermalPausedMs()/1000.0))
+            .append(",\n    \"max_thermal_status\": ").append(maxThermalStatus)
+            .append(",\n    \"max_battery_temperature_c\": ").append(String.format(Locale.US,"%.1f",maxBatteryTemperatureC))
+            .append(",\n    \"max_skin_temperature_c\": ").append(String.format(Locale.US,"%.1f",maxSkinTemperatureC))
+            .append(",\n    \"max_cpu_temperature_c\": ").append(String.format(Locale.US,"%.1f",maxCpuTemperatureC))
             .append("\n  },\n  \"segments\": [\n");
         for(int i=0;i<jsonSegments.size();i++){
             JsonSegment s=jsonSegments.get(i);

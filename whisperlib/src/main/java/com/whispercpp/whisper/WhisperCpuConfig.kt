@@ -6,12 +6,11 @@ import java.io.FileReader
 
 object WhisperCpuConfig {
     val preferredThreadCount: Int
-        // The old five-thread cap made even tiny-q8 slower than realtime on
-        // this Snapdragon 855. Use all available cores for the bounded
-        // Whisper worker; AudioRecord/VAD run in separate lightweight threads.
-        // This is an explicit performance experiment and is easy to revert if
-        // thermal throttling or UI starvation appears in device testing.
-        get() = Runtime.getRuntime().availableProcessors().coerceAtMost(8).coerceAtLeast(2)
+        // Four threads keeps the Snapdragon 855's big cores useful without
+        // continuously waking every little core. The previous all-eight-core
+        // experiment produced a 46 C skin reading during live Whisper work;
+        // all-day capture needs predictable heat more than peak burst speed.
+        get() = Runtime.getRuntime().availableProcessors().coerceAtMost(4).coerceAtLeast(2)
 }
 
 private class CpuInfo(private val lines: List<String>) {
