@@ -55,6 +55,11 @@ class WhisperContext private constructor(private var ptr: Long) {
         WhisperLib.getDetectedLanguage(ptr)
     }
 
+    suspend fun segmentNoSpeechProb(index: Int): Float = withContext(scope.coroutineContext) {
+        require(ptr != 0L)
+        WhisperLib.getTextSegmentNoSpeechProb(ptr, index)
+    }
+
     protected fun finalize() {
         runBlocking {
             release()
@@ -145,6 +150,7 @@ private class WhisperLib {
         external fun getTextSegment(contextPtr: Long, index: Int): String
         external fun getTextSegmentT0(contextPtr: Long, index: Int): Long
         external fun getTextSegmentT1(contextPtr: Long, index: Int): Long
+        external fun getTextSegmentNoSpeechProb(contextPtr: Long, index: Int): Float
         external fun getSystemInfo(): String
         external fun benchMemcpy(nthread: Int): String
         external fun benchGgmlMulMat(nthread: Int): String

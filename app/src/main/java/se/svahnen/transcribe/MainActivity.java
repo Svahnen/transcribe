@@ -141,9 +141,9 @@ public class MainActivity extends AppCompatActivity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,dp(16));
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
-        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Small q5 ger högre precision vid filimport; base q8 är bättre balans för heldags-live.",12,muted));
+        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Medium q5 används om modellen finns installerad och ger högst precision vid filimport; annars används small q5. Base q8 är bättre balans för heldags-live.",12,muted));
         modelMode=new Spinner(this);
-        String[] modelLabels={"Kvalitet • small q5 (filimport)","Heldag • base q8 (realtid)","Snabb • tiny q8 (lägre precision)"};
+        String[] modelLabels={"Kvalitet • medium/small q5 (filimport)","Heldag • base q8 (realtid)","Snabb • tiny q8 (lägre precision)"};
         ArrayAdapter<String> modelAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,modelLabels){
             @Override public View getView(int position,View convertView,ViewGroup parent){
                 TextView v=(TextView)super.getView(position,convertView,parent);

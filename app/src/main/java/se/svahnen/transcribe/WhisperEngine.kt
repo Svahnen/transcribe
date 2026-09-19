@@ -8,7 +8,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 
-data class WhisperSegmentText(val startMs: Long, val endMs: Long, val text: String)
+data class WhisperSegmentText(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val noSpeechProb: Float = 0f
+)
 data class WhisperDecoded(val text: String, val segments: List<WhisperSegmentText>, val detectedLanguage: String = "")
 
 /** Local whisper.cpp bridge. It keeps the model on-device and returns segments
@@ -22,7 +27,9 @@ class WhisperEngine private constructor(private val context: WhisperContext) {
         withContext(Dispatchers.Default) {
             val audio = readPcm16Wav(wav)
             val raw = context.transcribeData(audio, language.ifBlank { "auto" }, true)
-            parseTimestamped(raw, context.detectedLanguage())
+            parseTimestamped(raw, context.detectedLanguage()) { index ->
+                context.segmentNoSpeechProb(index)
+            }
         }
     }
 
@@ -38,13 +45,25 @@ private val timestampLine = Regex(
     "^\\[(\\d{2}:\\d{2}:\\d{2}\\.\\d{3}) --> (\\d{2}:\\d{2}:\\d{2}\\.\\d{3})]:?\\s*(.*)$"
 )
 
-private fun parseTimestamped(raw: String, detectedLanguage: String): WhisperDecoded {
-    val segments = raw.lineSequence().mapNotNull { line ->
-        val match = timestampLine.matchEntire(line.trim()) ?: return@mapNotNull null
+private suspend fun parseTimestamped(
+    raw: String,
+    detectedLanguage: String,
+    noSpeechProb: suspend (Int) -> Float
+): WhisperDecoded {
+    var nativeIndex = 0
+    val segments = ArrayList<WhisperSegmentText>()
+    for(line in raw.lineSequence()) {
+        val match = timestampLine.matchEntire(line.trim()) ?: continue
+        val segmentIndex = nativeIndex++
         val text = match.groupValues[3].trim()
-        if (text.isEmpty()) return@mapNotNull null
-        WhisperSegmentText(parseTimestamp(match.groupValues[1]), parseTimestamp(match.groupValues[2]), text)
-    }.toList()
+        if (text.isEmpty()) continue
+        segments.add(WhisperSegmentText(
+            parseTimestamp(match.groupValues[1]),
+            parseTimestamp(match.groupValues[2]),
+            text,
+            noSpeechProb(segmentIndex)
+        ))
+    }
     return WhisperDecoded(segments.joinToString(" ") { it.text }.trim(), segments, detectedLanguage)
 }
 

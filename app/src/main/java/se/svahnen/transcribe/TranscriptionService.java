@@ -37,6 +37,8 @@ public class TranscriptionService extends Service {
     private final ArrayList<JsonSegment> jsonSegments=new ArrayList<>();
     private int seq=0;
     private long lastSrtEnd=0;
+    private String lastTranscriptKey="";
+    private long lastTranscriptEnd=0;
     private long sessionStart;
     private AutomaticGainControl agc;
     private NoiseSuppressor noiseSuppressor;
@@ -99,7 +101,7 @@ public class TranscriptionService extends Service {
         BlockingQueue<WhisperChunk> queue=new ArrayBlockingQueue<>(queueCapacity);
         try{
             File modelFile=selectWhisperFile();
-            broadcast("STATUS","Laddar Whisper multilingual…");
+            broadcast("STATUS","Laddar Whisper multilingual • "+modelFile.getName());
             engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath());
             sessionStart=System.currentTimeMillis();
             String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
@@ -110,6 +112,8 @@ public class TranscriptionService extends Service {
             publicSrt=null;
             publicJson=null;
             lastSrtEnd=0;
+            lastTranscriptKey="";
+            lastTranscriptEnd=0;
             writeJson();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
@@ -139,6 +143,11 @@ public class TranscriptionService extends Service {
                         writeWav(wav,c.samples);
                         long inferStart=System.currentTimeMillis();
                         WhisperDecoded decoded=activeEngine.transcribeDetailed(wav,"auto");
+                        if(!hasSpeechEvidence(decoded)){
+                            Log.i("WhisperVAD","discarded Whisper no-speech result");
+                            wav.delete();
+                            continue;
+                        }
                         String text=cleanTranscription(decoded.getText());
                         String correctionLanguage=(needsLanguageRetry(text)||unsupportedLanguageText(decoded.getDetectedLanguage(),text))?lastStableLanguage[0]:null;
                         if(correctionLanguage!=null){
@@ -332,7 +341,7 @@ public class TranscriptionService extends Service {
         String[] names="small".equals(modelMode)
             ? new String[]{"ggml-small-q5_1.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality_full".equals(modelMode)
-            ? new String[]{"ggml-small-q5_1.bin","ggml-base.bin","ggml-base-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            ? new String[]{"ggml-medium-q5_0.bin","ggml-small-q5_1.bin","ggml-base.bin","ggml-base-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality".equals(modelMode)
             ? new String[]{"ggml-base-q8_0.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : new String[]{"ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-base.bin","ggml-tiny.bin"};
@@ -346,8 +355,8 @@ public class TranscriptionService extends Service {
     /** Prefer Android's speech-processing path for far-field speech, then fall back. */
     private AudioRecord createRecorder(int bufferSize) throws IOException{
         int[] sources=Build.VERSION.SDK_INT>=24
-            ? new int[]{MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            ? new int[]{MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.UNPROCESSED}
             : new int[]{MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION};
@@ -448,14 +457,27 @@ public class TranscriptionService extends Service {
      * contains weak/noisy speech. Preserve normal repetitions, but collapse a
      * clearly pathological repeated phrase before writing the SRT.
      */
+    private boolean hasSpeechEvidence(WhisperDecoded decoded){
+        if(decoded==null||decoded.getSegments()==null||decoded.getSegments().isEmpty()) return false;
+        boolean hasText=false, probableSpeech=false;
+        float maxNoSpeech=0f;
+        for(WhisperSegmentText segment:decoded.getSegments()){
+            if(segment.getText()!=null&&!segment.getText().trim().isEmpty()) hasText=true;
+            maxNoSpeech=Math.max(maxNoSpeech,segment.getNoSpeechProb());
+            if(segment.getNoSpeechProb()<0.35f) probableSpeech=true;
+        }
+        if(hasText&&!probableSpeech) Log.i("WhisperVAD","all segments no_speech_prob="+maxNoSpeech);
+        return hasText&&probableSpeech;
+    }
+
     private String cleanTranscription(String text){
         if(text==null) return "";
         // Whisper uses bracketed labels for non-speech. They are useful in a
         // debugging log, but are noise in a user's transcript (especially for
         // the imported loop's opening silence). Remove only standalone labels;
         // do not remove an ordinary spoken word such as "motor".
-        text=text.replaceAll("(?i)\\[(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause)\\]","").trim();
-        if(text.matches("(?i)^[\\s\\[\\](),.!?;:{}-]*(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause)[\\s\\[\\](),.!?;:{}-]*$")) return "";
+        text=text.replaceAll("(?i)\\[(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause|typing|tap|keyboard|key[_ ]press|breathing|coughing|door|beep|ringing|traffic)\\]","").trim();
+        if(text.matches("(?i)^[\\s\\[\\](),.!?;:{}-]*(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause|typing|tap|keyboard|key[_ ]press|breathing|coughing|door|beep|ringing|traffic)[\\s\\[\\](),.!?;:{}-]*$")) return "";
         // The multilingual model can emit non-speech glyphs for an isolated
         // weak/noisy file window. This app accepts Swedish and English only;
         // drop a cue that contains no Latin/Swedish letters before it reaches
@@ -581,13 +603,13 @@ public class TranscriptionService extends Service {
         WhisperEngine engine=null; MediaExtractor extractor=null; MediaCodec decoder=null;
         try{
             File modelFile=selectWhisperFile();
-            broadcast("STATUS","Laddar Whisper för ljudfil…");
+            broadcast("STATUS","Laddar Whisper för ljudfil • "+modelFile.getName());
             engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath());
             sessionStart=System.currentTimeMillis();
             String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+"-import";
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; writeJson();
+            srt.getParentFile().mkdirs(); jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptEnd=0; writeJson();
 
             extractor=new MediaExtractor();
             extractor.setDataSource(this,Uri.parse(inputFileUri),null);
@@ -757,6 +779,11 @@ public class TranscriptionService extends Service {
         try{
             File wav=new File(getCacheDir(),"whisper-file.wav");writeWav(wav,samples);
             WhisperDecoded decoded=engine.transcribeDetailed(wav,"auto");
+            if(!hasSpeechEvidence(decoded)){
+                Log.i("WhisperVAD","discarded file chunk with high no-speech probability");
+                wav.delete();
+                return;
+            }
             String text=cleanTranscription(decoded.getText());
             String correctionLanguage=(needsLanguageRetry(text)||unsupportedLanguageText(decoded.getDetectedLanguage(),text))?lastStableLanguage[0]:null;
             if(correctionLanguage!=null){
@@ -882,9 +909,12 @@ public class TranscriptionService extends Service {
         try{
             // VAD pre-roll and a new speech start can overlap by a few ms.
             // SRT consumers expect monotonic, non-overlapping cues.
+            String key=text.toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö0-9]+"," ").trim();
+            if(key.length()>=12&&key.equals(lastTranscriptKey)&&start-lastTranscriptEnd<=4500) return;
             start=Math.max(0,Math.max(start,lastSrtEnd));
             end=Math.max(start+1,end);
             lastSrtEnd=end;
+            if(key.length()>=12){lastTranscriptKey=key;lastTranscriptEnd=end;}
             seq++;
             String line=String.format(Locale.US,"%02d:%02d:%02d,%03d --> %02d:%02d:%02d,%03d\n%s\n\n",
                 start/3600000,(start/60000)%60,(start/1000)%60,start%1000,
