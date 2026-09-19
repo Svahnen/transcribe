@@ -6,8 +6,10 @@ import java.io.FileReader
 
 object WhisperCpuConfig {
     val preferredThreadCount: Int
-        // Always use at least 2 threads:
-        get() = CpuInfo.getHighPerfCpuCount().coerceAtLeast(2)
+        // Keep the four performance cores busy and allow one LITTLE core to
+        // help during Whisper's short decode bursts. This handset otherwise
+        // accumulates a small queue of live chunks with base-q8.
+        get() = (CpuInfo.getHighPerfCpuCount() + 1).coerceAtMost(5).coerceAtLeast(2)
 }
 
 private class CpuInfo(private val lines: List<String>) {
