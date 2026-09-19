@@ -245,6 +245,11 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     // decoder so a short live window spends its budget on words instead of
     // repeatedly considering timestamp positions.
     params.no_timestamps = true;
+    // Live chunks are capped at eight seconds. The default Whisper context
+    // is much larger and needlessly runs the encoder over padded silence on
+    // this older ARM handset. Keep a little headroom for the pre-roll while
+    // cutting the encoder work for live mode.
+    params.audio_ctx = 512;
 
     whisper_reset_timings(context);
 
