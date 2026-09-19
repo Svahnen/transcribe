@@ -360,11 +360,12 @@ public class TranscriptionService extends Service {
         return new File(getExternalFilesDir(null),"models/ggml-tiny-q8_0.bin");
     }
 
-    /** Prefer Android's speech-processing path for far-field speech, then fall back. */
+    /** Prefer the normal microphone path; it preserves more far-field level on
+     * this OnePlus than VOICE_RECOGNITION, then fall back to processed input. */
     private AudioRecord createRecorder(int bufferSize) throws IOException{
         int[] sources=Build.VERSION.SDK_INT>=24
-            ? new int[]{MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.MIC,
+            ? new int[]{MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 MediaRecorder.AudioSource.UNPROCESSED}
             : new int[]{MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION};
@@ -473,7 +474,7 @@ public class TranscriptionService extends Service {
         for(WhisperSegmentText segment:decoded.getSegments()){
             if(segment.getText()!=null&&!segment.getText().trim().isEmpty()) hasText=true;
             maxNoSpeech=Math.max(maxNoSpeech,segment.getNoSpeechProb());
-            if(segment.getNoSpeechProb()<0.35f) probableSpeech=true;
+            if(segment.getNoSpeechProb()<0.45f) probableSpeech=true;
         }
         if(hasText&&!probableSpeech) Log.i("WhisperVAD","all segments no_speech_prob="+maxNoSpeech);
         return hasText&&probableSpeech;

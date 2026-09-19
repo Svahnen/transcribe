@@ -226,6 +226,10 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     const char *language_chars = language_str == NULL ? NULL : (*env)->GetStringUTFChars(env, language_str, NULL);
     params.language = (language_chars == NULL || language_chars[0] == '\0') ? "auto" : language_chars;
     params.n_threads = num_threads;
+    // Bound pathological decoding on weak/noisy windows.  Eight seconds of
+    // natural Swedish/English speech needs far fewer tokens; the cap keeps a
+    // hallucinated loop from building latency during an all-day session.
+    params.max_tokens = 128;
     params.offset_ms = 0;
     // Each service window is independently VAD-aligned. Do not carry a
     // hallucinated phrase from one window into the next one, especially when
