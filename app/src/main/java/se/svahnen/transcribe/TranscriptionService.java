@@ -351,7 +351,10 @@ public class TranscriptionService extends Service {
             : "quality_full".equals(modelMode)
             ? new String[]{"ggml-medium-q5_0.bin","ggml-small-q5_1.bin","ggml-base.bin","ggml-base-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality".equals(modelMode)
-            ? new String[]{"ggml-base-q8_0.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            // Base-q5 is the heldag default: it is 57 MB on this handset and
+            // leaves more CPU headroom for a continuous stream. Keep q8 as a
+            // fallback for devices that do not have q5 installed.
+            ? new String[]{"ggml-base-q5_1.bin","ggml-base-q8_0.bin","ggml-base.bin","ggml-small-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : new String[]{"ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-base.bin","ggml-tiny.bin"};
         for(String name:names){
             File f=new File(getExternalFilesDir(null),"models/"+name);
