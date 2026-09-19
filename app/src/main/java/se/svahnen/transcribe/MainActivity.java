@@ -130,7 +130,7 @@ public class MainActivity extends AppCompatActivity {
 
     private View buildHistoryPage(){
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,0);
-        LinearLayout intro=card();intro.addView(label("Lokala sessioner",18,white));intro.addView(label("SRT + Vibe-kompatibel JSON sparas i Documents/Transcribe. Inga ljudfiler sparas.",13,muted));box.addView(intro,full(dp(88)));
+        LinearLayout intro=card();intro.addView(label("Lokala sessioner",18,white));intro.addView(label("SRT + Vibe-kompatibel JSON sparas i Documents/Transcribe. Inga ljudfiler sparas.",13,muted));intro.addView(label("MVP-läge: live-transkribering i bakgrunden.",12,accent));box.addView(intro,full(dp(104)));
         historyList=new LinearLayout(this);historyList.setOrientation(LinearLayout.VERTICAL);historyList.setPadding(0,dp(12),0,dp(8));
         ScrollView s=new ScrollView(this);s.addView(historyList);box.addView(s,new LinearLayout.LayoutParams(-1,0,1));
         Button importAudio=actionButton("IMPORTERA LJUDFIL",panel2);box.addView(importAudio,full(dp(50)));importAudio.setOnClickListener(v->pickAudio());

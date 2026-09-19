@@ -204,7 +204,7 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_freeContext(
 
 JNIEXPORT void JNICALL
 Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
-        JNIEnv *env, jobject thiz, jlong context_ptr, jint num_threads, jfloatArray audio_data, jstring language_str) {
+        JNIEnv *env, jobject thiz, jlong context_ptr, jint num_threads, jfloatArray audio_data, jstring language_str, jboolean fast_mode) {
     UNUSED(thiz);
     struct whisper_context *context = (struct whisper_context *) context_ptr;
     jfloat *audio_data_arr = (*env)->GetFloatArrayElements(env, audio_data, NULL);
@@ -212,12 +212,12 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
 
     // The below adapted from the Objective-C iOS sample
     struct whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    // Keep the decoder settings that produced the last completed acoustic
-    // benchmark. The later no-timestamps/temperature-zero optimization made
-    // this handset return empty segments even when VAD saw strong speech.
-    params.print_realtime = true;
+    // Quality mode keeps the decoder settings that produced the last completed
+    // acoustic benchmark. Fast live mode uses a bounded context and excludes
+    // timestamp tokens; the service already owns wall-clock timing.
+    params.print_realtime = fast_mode ? false : true;
     params.print_progress = false;
-    params.print_timestamps = true;
+    params.print_timestamps = fast_mode ? false : true;
     params.print_special = false;
     params.translate = false;
     // The live stream is intentionally bilingual.  Without a short language
@@ -240,6 +240,11 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     // Swedish and English alternate.
     params.no_context = true;
     params.single_segment = false;
+    if (fast_mode) {
+        params.no_timestamps = true;
+        params.audio_ctx = 256;
+        params.max_tokens = 96;
+    }
     whisper_reset_timings(context);
 
     LOGI("About to run whisper_full");

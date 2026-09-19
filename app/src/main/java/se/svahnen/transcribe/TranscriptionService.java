@@ -127,7 +127,7 @@ public class TranscriptionService extends Service {
         try{
             File modelFile=selectWhisperFile();
             broadcast("STATUS","Laddar Whisper multilingual • "+modelFile.getName());
-            engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath());
+            engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),"realtime".equals(modelMode));
             sessionStart=System.currentTimeMillis();
             String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
@@ -778,7 +778,7 @@ public class TranscriptionService extends Service {
         try{
             File modelFile=selectWhisperFile();
             broadcast("STATUS","Laddar Whisper för ljudfil • "+modelFile.getName());
-            engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath());
+            engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),false);
             sessionStart=System.currentTimeMillis();
             String sessionName="session-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+"-import";
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");

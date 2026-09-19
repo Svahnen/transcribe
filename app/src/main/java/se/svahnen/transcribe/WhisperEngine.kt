@@ -18,7 +18,10 @@ data class WhisperDecoded(val text: String, val segments: List<WhisperSegmentTex
 
 /** Local whisper.cpp bridge. It keeps the model on-device and returns segments
  * with timestamps while the service owns chunking, VAD and file output. */
-class WhisperEngine private constructor(private val context: WhisperContext) {
+class WhisperEngine private constructor(
+    private val context: WhisperContext,
+    private val fastMode: Boolean
+) {
     fun transcribe(wav: File): String = transcribeDetailed(wav, "auto").text
 
     fun transcribe(wav: File, language: String): String = transcribeDetailed(wav, language).text
@@ -26,8 +29,12 @@ class WhisperEngine private constructor(private val context: WhisperContext) {
     fun transcribeDetailed(wav: File, language: String): WhisperDecoded = runBlocking {
         withContext(Dispatchers.Default) {
             val audio = readPcm16Wav(wav)
-            val raw = context.transcribeData(audio, language.ifBlank { "auto" }, true)
-            parseTimestamped(raw, context.detectedLanguage()) { index ->
+            // The fast native profile deliberately omits timestamp tokens. The
+            // service already owns the VAD window clock, so ask the bridge for
+            // plain segment text in that mode and synthesize one window-level
+            // segment below. Quality/file-import mode keeps native timestamps.
+            val raw = context.transcribeData(audio, language.ifBlank { "auto" }, !fastMode, fastMode)
+            parseDecoded(raw, context.detectedLanguage(), fastMode, audio.size) { index ->
                 context.segmentNoSpeechProb(index)
             }
         }
@@ -36,8 +43,8 @@ class WhisperEngine private constructor(private val context: WhisperContext) {
     fun close() = runBlocking { context.release() }
 
     companion object {
-        fun open(context: Context, path: String): WhisperEngine =
-            WhisperEngine(WhisperContext.createContextFromFile(path))
+        fun open(context: Context, path: String, fastMode: Boolean = false): WhisperEngine =
+            WhisperEngine(WhisperContext.createContextFromFile(path), fastMode)
     }
 }
 
@@ -45,11 +52,19 @@ private val timestampLine = Regex(
     "^\\[(\\d{2}:\\d{2}:\\d{2}\\.\\d{3}) --> (\\d{2}:\\d{2}:\\d{2}\\.\\d{3})]:?\\s*(.*)$"
 )
 
-private suspend fun parseTimestamped(
+private suspend fun parseDecoded(
     raw: String,
     detectedLanguage: String,
+    fastMode: Boolean,
+    sampleCount: Int,
     noSpeechProb: suspend (Int) -> Float
 ): WhisperDecoded {
+    if (fastMode) {
+        val text = raw.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+        if (text.isEmpty()) return WhisperDecoded("", emptyList(), detectedLanguage)
+        val segment = WhisperSegmentText(0L, sampleCount * 1000L / 16000L, text, noSpeechProb(0))
+        return WhisperDecoded(text, listOf(segment), detectedLanguage)
+    }
     var nativeIndex = 0
     val segments = ArrayList<WhisperSegmentText>()
     for(line in raw.lineSequence()) {
