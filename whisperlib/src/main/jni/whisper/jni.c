@@ -229,16 +229,13 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     // Bound pathological decoding on weak/noisy windows.  Eight seconds of
     // natural Swedish/English speech needs far fewer tokens; the cap keeps a
     // hallucinated loop from building latency during an all-day session.
-    params.max_tokens = 96;
+    params.max_tokens = 128;
     params.offset_ms = 0;
     // Each service window is independently VAD-aligned. Do not carry a
     // hallucinated phrase from one window into the next one, especially when
     // Swedish and English alternate.
     params.no_context = true;
-    // Each VAD window is already bounded to eight seconds. One native segment
-    // keeps the first decode bounded on older ARM phones and is sufficient for
-    // the app's own chunk-level SRT timestamps.
-    params.single_segment = true;
+    params.single_segment = false;
 
     whisper_reset_timings(context);
 
