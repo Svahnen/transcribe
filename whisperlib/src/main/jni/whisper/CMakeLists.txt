@@ -30,6 +30,21 @@ find_library(LOG_LIB log)
 
 include(FetchContent)
 
+# Optional device-GPU experiment. Keep CPU as the default so normal builds
+# remain portable; enable with WHISPER_ANDROID_VULKAN=1 and VULKAN_GLSLC set
+# in the build environment.
+if (ANDROID)
+    if ("$ENV{WHISPER_ANDROID_VULKAN}" STREQUAL "1")
+        set(GGML_VULKAN ON CACHE BOOL "ggml: use Vulkan" FORCE)
+        if (DEFINED ENV{VULKAN_GLSLC})
+            set(Vulkan_GLSLC_EXECUTABLE "$ENV{VULKAN_GLSLC}" CACHE FILEPATH "Vulkan shader compiler" FORCE)
+        endif()
+        message(STATUS "Whisper Android Vulkan backend enabled: ${Vulkan_GLSLC_EXECUTABLE}")
+    else()
+        set(GGML_VULKAN OFF CACHE BOOL "ggml: use Vulkan" FORCE)
+    endif()
+endif()
+
 function(build_library target_name)
     add_library(
         ${target_name}
