@@ -217,6 +217,12 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     params.print_timestamps = true;
     params.print_special = false;
     params.translate = false;
+    // The live stream is intentionally bilingual.  Without a short language
+    // hint, the small/base multilingual models often lock a mixed Swedish /
+    // English window to English and spell Swedish words phonetically.
+    params.initial_prompt =
+            "Svenska och English. Hej, jag heter, vad heter du, var kommer du ifrån, "
+            "och du? This is a mixed Swedish and English conversation. ";
     const char *language_chars = language_str == NULL ? NULL : (*env)->GetStringUTFChars(env, language_str, NULL);
     params.language = (language_chars == NULL || language_chars[0] == '\0') ? "auto" : language_chars;
     params.n_threads = num_threads;
