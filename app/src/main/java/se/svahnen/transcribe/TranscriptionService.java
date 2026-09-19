@@ -602,6 +602,7 @@ public class TranscriptionService extends Service {
             FileVad vad=new FileVad();
             long decodedSamples=0;
             boolean inputDone=false,outputDone=false;
+            int idleAfterInput=0;
             String[] lastStableLanguage={"sv"};
             while(running&&!outputDone){
                 if(!inputDone){
@@ -615,9 +616,16 @@ public class TranscriptionService extends Service {
                     }
                 }
                 int out=decoder.dequeueOutputBuffer(info,10000);
-                if(out==MediaCodec.INFO_TRY_AGAIN_LATER) continue;
+                if(out==MediaCodec.INFO_TRY_AGAIN_LATER){
+                    // A few OxygenOS AAC decoders fail to emit the final EOS
+                    // callback. Do not leave a file-import foreground service
+                    // spinning forever after all input has been consumed.
+                    if(inputDone && ++idleAfterInput>=3) outputDone=true;
+                    continue;
+                }
                 if(out==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue;
                 if(out<0) continue;
+                idleAfterInput=0;
                 ByteBuffer output=decoder.getOutputBuffer(out);
                 if(output!=null&&info.size>0&&(info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
                     output.position(info.offset);output.limit(info.offset+info.size);
