@@ -697,6 +697,9 @@ public class TranscriptionService extends Service {
 
     /** VAD for imported audio: align chunks to actual speech instead of fixed file offsets. */
     private final class FileVad{
+        // Keep imported windows aligned with live windows. Longer windows make
+        // the small model's CPU cost grow sharply on this handset.
+        private final int maxChunkSamples=16000*12;
         private final ArrayList<Short> active=new ArrayList<>();
         private final ArrayDeque<Short> preRoll=new ArrayDeque<>();
         private final int preRollSamples=16000*800/1000;
@@ -728,8 +731,8 @@ public class TranscriptionService extends Service {
             if(speechSeen)for(short sample:block)active.add(sample);
             else{for(short sample:block)preRoll.addLast(sample);while(preRoll.size()>preRollSamples)preRoll.removeFirst();}
             long now=sampleIndex+block.length;
-            if(speechSeen&&((now-lastVoiceSample>16000*1800/1000&&active.size()>=16000*2)||active.size()>=16000*12)){
-                boolean maxed=active.size()>=16000*12&&now-lastVoiceSample<=16000*1800/1000;
+            if(speechSeen&&((now-lastVoiceSample>16000*1800/1000&&active.size()>=16000*2)||active.size()>=maxChunkSamples)){
+                boolean maxed=active.size()>=maxChunkSamples&&now-lastVoiceSample<=16000*1800/1000;
                 flush(engine,language,Math.min(now,lastVoiceSample+16000*1800/1000));
                 if(maxed){speechSeen=true;speechStartSample=now;lastVoiceSample=now;strongBlocks=0;peakVoiceRms=0;active.clear();}
             }
