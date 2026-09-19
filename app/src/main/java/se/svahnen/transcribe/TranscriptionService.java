@@ -84,7 +84,7 @@ public class TranscriptionService extends Service {
         if(!running){
             running=true;
             File whisperFile=selectWhisperFile();
-            worker=new Thread(fileMode&&whisperFile.exists()?this::runFileWhisper:whisperFile.exists()?this::runWhisper:this::runVosk);
+            worker=new Thread("vosk".equals(modelMode)?this::runVosk:fileMode&&whisperFile.exists()?this::runFileWhisper:whisperFile.exists()?this::runWhisper:this::runVosk);
             worker.start();
         }
         return fileMode?START_NOT_STICKY:START_STICKY;

@@ -141,9 +141,9 @@ public class MainActivity extends AppCompatActivity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,dp(16));
         scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
-        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Medium q5 används om modellen finns installerad och ger högst precision vid filimport; annars används small q5. Base q8 är bättre balans för heldags-live.",12,muted));
+        LinearLayout model=card();model.addView(label("Transkriberingsläge",16,white));model.addView(label("Whisper ger högre kvalitet vid filimport men är tung på denna gamla telefon. Vosk-läget är en separat lågfördröjningsmotor för heldags-live.",12,muted));
         modelMode=new Spinner(this);
-        String[] modelLabels={"Kvalitet • medium/small q5 (filimport)","Heldag • base q5/q8 (realtid)","Snabb • tiny q5/q8 (lägre precision)"};
+        String[] modelLabels={"Kvalitet • medium/small q5 (filimport)","Heldag • base q5/q8 (Whisper)","Snabb • tiny q5/q8 (lägre precision)","Snabb live • Vosk (streaming)"};
         ArrayAdapter<String> modelAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,modelLabels){
             @Override public View getView(int position,View convertView,ViewGroup parent){
                 TextView v=(TextView)super.getView(position,convertView,parent);
@@ -168,7 +168,7 @@ public class MainActivity extends AppCompatActivity {
             sp.edit().putInt("model_choice",mapped).putBoolean("model_choices_v2",true).apply();
         }
         int savedMode=sp.getInt("model_choice",1);
-        modelMode.setSelection(Math.max(0,Math.min(2,savedMode)));
+        modelMode.setSelection(Math.max(0,Math.min(3,savedMode)));
         modelMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(android.widget.AdapterView<?> p){}
             public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){
@@ -199,7 +199,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void startCapture(){
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){ActivityCompat.requestPermissions(this,new String[]{Manifest.permission.RECORD_AUDIO},42);return;}
-        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"quality":modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar base q5/q8 för live…":choice==1?"Startar base q5/q8…":"Startar snabb tiny q5/q8…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
+        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"quality":modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar Whisper base q5/q8…":choice==1?"Startar Whisper base q5/q8…":choice==2?"Startar snabb Whisper tiny…":"Startar snabb Vosk streaming…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
     }
 
     private void pickAudio(){
@@ -219,7 +219,7 @@ public class MainActivity extends AppCompatActivity {
         ContextCompat.startForegroundService(this,i);setCaptureUi(true);showPage(0);status.setText("Importerar ljudfil…");sessionHint.setText("Fil bearbetas lokalt • ingen ljudkopia sparas");
     }
 
-    private String modelModeForChoice(int choice){return choice==0?"quality_full":choice==1?"quality":"realtime";}
+    private String modelModeForChoice(int choice){return choice==0?"quality_full":choice==1?"quality":choice==2?"realtime":"vosk";}
 
     private void batterySettings(){
         // OxygenOS 12 does not reliably resolve the package-specific request
