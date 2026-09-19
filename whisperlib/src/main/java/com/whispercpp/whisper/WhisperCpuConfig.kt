@@ -6,9 +6,12 @@ import java.io.FileReader
 
 object WhisperCpuConfig {
     val preferredThreadCount: Int
-        // Keep one high-performance core free for Android/audio scheduling.
-        // This is the stable profile on the OnePlus 7T Pro and avoids stalls.
-        get() = (CpuInfo.getHighPerfCpuCount() + 1).coerceAtMost(5).coerceAtLeast(2)
+        // The old five-thread cap made even tiny-q8 slower than realtime on
+        // this Snapdragon 855. Use all available cores for the bounded
+        // Whisper worker; AudioRecord/VAD run in separate lightweight threads.
+        // This is an explicit performance experiment and is easy to revert if
+        // thermal throttling or UI starvation appears in device testing.
+        get() = Runtime.getRuntime().availableProcessors().coerceAtMost(8).coerceAtLeast(2)
 }
 
 private class CpuInfo(private val lines: List<String>) {

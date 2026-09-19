@@ -212,9 +212,9 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
 
     // The below adapted from the Objective-C iOS sample
     struct whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    params.print_realtime = true;
+    params.print_realtime = false;
     params.print_progress = false;
-    params.print_timestamps = true;
+    params.print_timestamps = false;
     params.print_special = false;
     params.translate = false;
     // The live stream is intentionally bilingual.  Without a short language
@@ -241,6 +241,10 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     // Swedish and English alternate.
     params.no_context = true;
     params.single_segment = false;
+    // The service owns chunk timestamps. Disallow timestamp tokens in the
+    // decoder so a short live window spends its budget on words instead of
+    // repeatedly considering timestamp positions.
+    params.no_timestamps = true;
 
     whisper_reset_timings(context);
 
