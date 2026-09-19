@@ -22,6 +22,47 @@ static inline int max(int a, int b) {
     return (a > b) ? a : b;
 }
 
+// NewStringUTF expects Modified UTF-8. Whisper output is normally UTF-8, but
+// malformed bytes from a model/native decoder must never be allowed to abort
+// the Android process. Keep ordinary Swedish/English UTF-8 intact and replace
+// malformed or 4-byte sequences with '?'.
+static jstring safe_new_string_utf8(JNIEnv *env, const char *text) {
+    if (text == NULL) {
+        return (*env)->NewStringUTF(env, "");
+    }
+    const size_t input_len = strlen(text);
+    char *safe = (char *) malloc(input_len * 2 + 1);
+    if (safe == NULL) {
+        return (*env)->NewStringUTF(env, "");
+    }
+    size_t i = 0;
+    size_t o = 0;
+    while (i < input_len) {
+        const unsigned char c = (unsigned char) text[i];
+        if (c < 0x80) {
+            safe[o++] = (c == 0) ? '?' : (char)c;
+            i++;
+        } else if (c >= 0xC2 && c <= 0xDF && i + 1 < input_len &&
+                   ((unsigned char) text[i + 1] & 0xC0) == 0x80) {
+            safe[o++] = text[i++];
+            safe[o++] = text[i++];
+        } else if (c >= 0xE0 && c <= 0xEF && i + 2 < input_len &&
+                   ((unsigned char) text[i + 1] & 0xC0) == 0x80 &&
+                   ((unsigned char) text[i + 2] & 0xC0) == 0x80) {
+            safe[o++] = text[i++];
+            safe[o++] = text[i++];
+            safe[o++] = text[i++];
+        } else {
+            safe[o++] = '?';
+            i++;
+        }
+    }
+    safe[o] = '\0';
+    jstring result = (*env)->NewStringUTF(env, safe);
+    free(safe);
+    return result;
+}
+
 struct input_stream_context {
     size_t offset;
     JNIEnv * env;
@@ -163,7 +204,7 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_freeContext(
 
 JNIEXPORT void JNICALL
 Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
-        JNIEnv *env, jobject thiz, jlong context_ptr, jint num_threads, jfloatArray audio_data) {
+        JNIEnv *env, jobject thiz, jlong context_ptr, jint num_threads, jfloatArray audio_data, jstring language_str) {
     UNUSED(thiz);
     struct whisper_context *context = (struct whisper_context *) context_ptr;
     jfloat *audio_data_arr = (*env)->GetFloatArrayElements(env, audio_data, NULL);
@@ -176,7 +217,8 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     params.print_timestamps = true;
     params.print_special = false;
     params.translate = false;
-    params.language = "en";
+    const char *language_chars = language_str == NULL ? NULL : (*env)->GetStringUTFChars(env, language_str, NULL);
+    params.language = (language_chars == NULL || language_chars[0] == '\0') ? "auto" : language_chars;
     params.n_threads = num_threads;
     params.offset_ms = 0;
     params.no_context = true;
@@ -189,6 +231,9 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
         LOGI("Failed to run the model");
     } else {
         whisper_print_timings(context);
+    }
+    if (language_chars != NULL) {
+        (*env)->ReleaseStringUTFChars(env, language_str, language_chars);
     }
     (*env)->ReleaseFloatArrayElements(env, audio_data, audio_data_arr, JNI_ABORT);
 }
@@ -208,8 +253,7 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_getTextSegment(
     UNUSED(thiz);
     struct whisper_context *context = (struct whisper_context *) context_ptr;
     const char *text = whisper_full_get_segment_text(context, index);
-    jstring string = (*env)->NewStringUTF(env, text);
-    return string;
+    return safe_new_string_utf8(env, text);
 }
 
 JNIEXPORT jlong JNICALL
@@ -234,8 +278,7 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_getSystemInfo(
 ) {
     UNUSED(thiz);
     const char *sysinfo = whisper_print_system_info();
-    jstring string = (*env)->NewStringUTF(env, sysinfo);
-    return string;
+    return safe_new_string_utf8(env, sysinfo);
 }
 
 JNIEXPORT jstring JNICALL
@@ -243,8 +286,7 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_benchMemcpy(JNIEnv *env, j
                                                                       jint n_threads) {
     UNUSED(thiz);
     const char *bench_ggml_memcpy = whisper_bench_memcpy_str(n_threads);
-    jstring string = (*env)->NewStringUTF(env, bench_ggml_memcpy);
-    return string;
+    return safe_new_string_utf8(env, bench_ggml_memcpy);
 }
 
 JNIEXPORT jstring JNICALL
@@ -252,6 +294,5 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_benchGgmlMulMat(JNIEnv *en
                                                                           jint n_threads) {
     UNUSED(thiz);
     const char *bench_ggml_mul_mat = whisper_bench_ggml_mul_mat_str(n_threads);
-    jstring string = (*env)->NewStringUTF(env, bench_ggml_mul_mat);
-    return string;
+    return safe_new_string_utf8(env, bench_ggml_mul_mat);
 }

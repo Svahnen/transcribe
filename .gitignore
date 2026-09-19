@@ -2,6 +2,7 @@
 build/
 work/
 app/build/
+whisperlib/.cxx/
 local.properties
 models/
 *.apk

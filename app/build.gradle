@@ -1,7 +1,13 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 
 android { namespace 'se.svahnen.transcribe'; compileSdk 35
-    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 123; versionName '0.10.23' }
+    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 124; versionName '0.10.24' }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
     kotlinOptions { jvmTarget = '1.8' }
 }
 
@@ -17,7 +23,7 @@ dependencies {
     implementation 'androidx.core:core:1.15.0'
     implementation('com.alphacephei:vosk-android:0.3.34'){ exclude group: 'net.java.dev.jna', module: 'jna' }
     implementation 'net.java.dev.jna:jna:5.8.0@aar'
-    implementation 'dev.ffmpegkit-maintained:whisper-android:1.0.0'
+    implementation project(':whisperlib')
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
 }

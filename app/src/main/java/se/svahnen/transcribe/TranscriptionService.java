@@ -59,9 +59,8 @@ public class TranscriptionService extends Service {
             modelMode=i.getStringExtra("model_mode");
             settings.edit().putString("model_mode",modelMode).apply();
         } else modelMode=settings.getString("model_mode","quality");
-        // The former small-q5 option can crash this device's JNI bridge with
-        // invalid UTF-8. Keep old installs safe by migrating it to the stable
-        // full base model before opening Whisper.
+        // Small remains disabled in the normal product build until its
+        // throughput is suitable for all-day operation.
         if("small".equals(modelMode)){
             modelMode="quality_full";
             settings.edit().putString("model_mode",modelMode).apply();
