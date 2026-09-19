@@ -6,9 +6,8 @@ import java.io.FileReader
 
 object WhisperCpuConfig {
     val preferredThreadCount: Int
-        // Keep the four performance cores busy and allow one LITTLE core to
-        // help during Whisper's short decode bursts. This handset otherwise
-        // accumulates a small queue of live chunks with base-q8.
+        // Keep one high-performance core free for Android/audio scheduling.
+        // This is the stable profile on the OnePlus 7T Pro and avoids stalls.
         get() = (CpuInfo.getHighPerfCpuCount() + 1).coerceAtMost(5).coerceAtLeast(2)
 }
 
