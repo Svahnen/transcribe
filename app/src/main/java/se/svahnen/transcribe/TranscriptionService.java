@@ -352,7 +352,11 @@ public class TranscriptionService extends Service {
         String[] names="small".equals(modelMode)
             ? new String[]{"ggml-small-q5_1.bin","ggml-base-q5_1.bin","ggml-base.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality_full".equals(modelMode)
-            ? new String[]{"ggml-medium-q5_0.bin","ggml-small-q5_1.bin","ggml-base.bin","ggml-base-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
+            // Medium-q5 never returned from the first imported window on this
+            // handset within the benchmark timebox. Prefer small-q5 for a
+            // usable high-quality file path; medium remains an explicit
+            // fallback for stronger Android devices that carry the model.
+            ? new String[]{"ggml-small-q5_1.bin","ggml-medium-q5_0.bin","ggml-base.bin","ggml-base-q5_1.bin","ggml-tiny-q8_0.bin","ggml-tiny-q5_1.bin","ggml-tiny.bin"}
             : "quality".equals(modelMode)
             // Base-q5 is the heldag default: it is 57 MB on this handset and
             // leaves more CPU headroom for a continuous stream. Keep q8 as a
@@ -737,7 +741,10 @@ public class TranscriptionService extends Service {
     private final class FileVad{
         // Keep imported windows aligned with live windows. Longer windows make
         // the small model's CPU cost grow sharply on this handset.
-        private final int maxChunkSamples=16000*12;
+        // File import still needs to feel responsive on the Snapdragon 855.
+        // Six seconds keeps enough bilingual context while bounding the
+        // first native inference; longer windows did not return in minutes.
+        private final int maxChunkSamples=16000*6;
         private final ArrayList<Short> active=new ArrayList<>();
         private final ArrayDeque<Short> preRoll=new ArrayDeque<>();
         private final int preRollSamples=16000*800/1000;
