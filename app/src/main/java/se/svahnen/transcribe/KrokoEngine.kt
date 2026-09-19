@@ -98,7 +98,11 @@ class KrokoEngine private constructor(
                 provider = "cpu",
                 modelType = "zipformer2",
             )
-            config.decodingMethod = "greedy_search"
+            // Keep several token hypotheses instead of committing to the first
+            // greedy path. The 64-L models are small enough for this handset,
+            // so beam decoding is the most targeted quality experiment here.
+            config.decodingMethod = "modified_beam_search"
+            config.maxActivePaths = 4
             return OnlineRecognizer(null, config)
         }
     }

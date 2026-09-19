@@ -1,7 +1,7 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 
 android { namespace 'se.svahnen.transcribe'; compileSdk 35
-    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 126; versionName '0.10.33' }
+    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 127; versionName '0.10.34' }
     buildTypes {
         release {
             minifyEnabled false
