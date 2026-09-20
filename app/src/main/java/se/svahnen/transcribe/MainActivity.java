@@ -192,8 +192,15 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout lang=card();lang.addView(label("Språk",16,white));lang.addView(label("Endast svenska och English. Vid språkbyte gör Whisper ett nytt prov.",13,muted));TextView chosen=label("SV + EN  •  POLICY",14,Color.rgb(93,190,164));chosen.setPadding(dp(4),dp(12),dp(4),0);lang.addView(chosen);box.addView(lang,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout speakers=card();
         speakers.addView(label("Talaridentifiering",16,white));
-        speakers.addView(label("Person 1 / Person 2 är ännu inte aktiverat i MVP. En riktig lokal talarmodell krävs för att etiketterna ska bli pålitliga; vi sparar hellre inga etiketter än felaktiga.",13,muted));
-        TextView headroom=label("CPU-marginal finns för en separat experimentell passering, men språkprecision och heldagsdrift prioriteras först.",12,accent);
+        Switch speakerToggle=new Switch(this);
+        speakerToggle.setText("Experimentell Person 1–10");
+        speakerToggle.setTextColor(white);speakerToggle.setTextSize(14);
+        speakerToggle.setContentDescription("Aktivera experimentell talaridentifiering");
+        speakerToggle.setChecked(sp.getBoolean("speaker_diarization",false));
+        speakerToggle.setOnCheckedChangeListener((button,checked)->getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("speaker_diarization",checked).apply());
+        speakers.addView(speakerToggle);
+        speakers.addView(label("Tilldelar anonyma etiketter per talarblock och sparar dem i SRT/JSON. Den lokala modellen känner inte igen namn, kan blanda ihop liknande röster och hanterar inte överlappande tal perfekt. Avstängd som standard.",13,muted));
+        TextView headroom=label("Experimentell funktion • max 10 röster • ingen ljudfil sparas.",12,accent);
         headroom.setPadding(dp(4),dp(8),dp(4),0);speakers.addView(headroom);box.addView(speakers,new LinearLayout.LayoutParams(-1,-2));
         Button battery=actionButton("BATTERIOPTIMERING",panel2);box.addView(battery,full(dp(52)));battery.setOnClickListener(v->batterySettings());
         Button test=actionButton("TESTA MIKROFON MED TTS",panel2);box.addView(test,full(dp(52)));test.setOnClickListener(v->speakDiagnostic());

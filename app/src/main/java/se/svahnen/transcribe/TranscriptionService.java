@@ -12,6 +12,10 @@ import android.content.ContentValues;
 import android.content.pm.ServiceInfo;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
+import com.k2fsa.sherpa.onnx.OnlineStream;
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor;
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig;
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingManager;
 import org.vosk.*;
 import java.io.*;
 import java.nio.ByteBuffer;
@@ -30,6 +34,10 @@ public class TranscriptionService extends Service {
     private String locale="auto";
     private String modelMode="realtime";
     private String inputFileUri;
+    private boolean speakerDiarizationEnabled;
+    private SpeakerChunkLabeler speakerLabeler;
+    private boolean speakerLabelsUsed;
+    private int speakerCount;
     private File srt;
     private File json;
     private String sessionStatus="active";
@@ -85,6 +93,7 @@ public class TranscriptionService extends Service {
             modelMode=i.getStringExtra("model_mode");
             settings.edit().putString("model_mode",modelMode).apply();
         } else modelMode=settings.getString("model_mode","quality");
+        speakerDiarizationEnabled=settings.getBoolean("speaker_diarization",false);
         // A legacy "small" value is redirected to the explicit quality mode;
         // the UI keeps it out of the all-day path because its throughput is
         // not suitable for continuous live speech.
@@ -154,6 +163,13 @@ public class TranscriptionService extends Service {
                 broadcast("STATUS","Laddar Whisper multilingual • "+modelFile.getName());
                 engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),"realtime".equals(modelMode));
             }
+            if(speakerDiarizationEnabled){
+                speakerLabeler=SpeakerChunkLabeler.open(this);
+                if(speakerLabeler==null){
+                    speakerDiarizationEnabled=false;
+                    broadcast("STATUS","Talaridentifiering saknar modeller • kör utan Person-etiketter");
+                } else broadcast("STATUS","Laddar experimentell talaridentifiering • max 10 personer…");
+            }
             sessionStart=System.currentTimeMillis();
             String sessionName=newSessionName("");
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
@@ -161,6 +177,8 @@ public class TranscriptionService extends Service {
             srt.getParentFile().mkdirs();
             sessionStatus="active";
             jsonSegments.clear();
+            speakerLabelsUsed=false;
+            speakerCount=0;
             publicSrt=null;
             publicJson=null;
             lastSrtEnd=0;
@@ -249,7 +267,19 @@ public class TranscriptionService extends Service {
                             +" language="+requestedLanguage+" chunkMs="+(c.endMs-c.startMs)
                             +" inferenceMs="+(System.currentTimeMillis()-inferStart)+" chars="+text.length());
                         wav.delete();
-                        if(!text.isEmpty()) appendDecoded(decoded,c.startMs,c.endMs,text);
+                        Integer speaker=null;
+                        if(!text.isEmpty()&&speakerLabeler!=null){
+                            try{speaker=speakerLabeler.assign(c.samples);}catch(Exception e){
+                                Log.w("SpeakerDiarization","disabled after embedding error",e);
+                                speakerLabeler.release(); speakerLabeler=null; speakerDiarizationEnabled=false;
+                                broadcast("STATUS","Talaridentifiering pausad • transkribering fortsätter");
+                            }
+                        }
+                        if(speaker!=null){
+                            speakerLabelsUsed=true;
+                            speakerCount=Math.max(speakerCount,speakerLabeler==null?speaker+1:speakerLabeler.numSpeakers());
+                        }
+                        if(!text.isEmpty()) appendDecoded(decoded,c.startMs,c.endMs,text,speaker);
                     }
                 }catch(Exception e){
                     if(running) broadcast("STATUS","Whisper-fel: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
@@ -443,6 +473,7 @@ public class TranscriptionService extends Service {
             sessionStatus=running?"interrupted":"completed";
             try{writeJson();}catch(Exception ignored){}
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
+            if(speakerLabeler!=null){speakerLabeler.release();speakerLabeler=null;}
             if(!running) stopSelf();
         }
     }
@@ -781,7 +812,7 @@ public class TranscriptionService extends Service {
             .replace('þ','t').replace('Þ','T');
     }
 
-    private void appendDecoded(WhisperDecoded decoded,long chunkStart,long chunkEnd,String fallback){
+    private void appendDecoded(WhisperDecoded decoded,long chunkStart,long chunkEnd,String fallback,Integer speaker){
         boolean wrote=false;
         List<WhisperSegmentText> segments=decoded.getSegments();
         if(segments!=null) for(WhisperSegmentText segment:segments){
@@ -791,10 +822,10 @@ public class TranscriptionService extends Service {
             long end=chunkStart+Math.max(segment.getStartMs()+1,segment.getEndMs());
             start=Math.min(start,chunkEnd);
             end=Math.min(Math.max(start+1,end),chunkEnd);
-            appendAt(text,start,end);
+            appendAt(text,start,end,speaker);
             wrote=true;
         }
-        if(!wrote&&!fallback.isEmpty()) appendAt(fallback,chunkStart,chunkEnd);
+        if(!wrote&&!fallback.isEmpty()) appendAt(fallback,chunkStart,chunkEnd,speaker);
     }
 
     private boolean sameWords(String[] words,int a,int b,int n){
@@ -1074,7 +1105,7 @@ public class TranscriptionService extends Service {
                 if(textQuality(corrected,correctionLanguage)>=textQuality(text,correctionLanguage)||(hasRepeatedPhrase(text)&&!hasRepeatedPhrase(corrected))){text=corrected;decoded=correctedDecoded;}
             }
             String stable=stableLanguage(text);if(stable!=null)lastStableLanguage[0]=stable;
-            if(!text.isEmpty())appendDecoded(decoded,startMs,endMs,text);
+            if(!text.isEmpty())appendDecoded(decoded,startMs,endMs,text,null);
             wav.delete();
         }catch(Exception e){broadcast("STATUS","Whisper-fel i fil: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));}
     }
@@ -1186,8 +1217,9 @@ public class TranscriptionService extends Service {
         return m.group(1).replace("\\\\\"","\\\"").replace("\\\\n"," ").trim();
     }
 
-    private synchronized void append(String text){ appendAt(text,Math.max(0,System.currentTimeMillis()-sessionStart-2500),Math.max(0,System.currentTimeMillis()-sessionStart)); }
-    private synchronized void appendAt(String text,long start,long end){
+    private synchronized void append(String text){ appendAt(text,Math.max(0,System.currentTimeMillis()-sessionStart-2500),Math.max(0,System.currentTimeMillis()-sessionStart),null); }
+    private synchronized void appendAt(String text,long start,long end){ appendAt(text,start,end,null); }
+    private synchronized void appendAt(String text,long start,long end,Integer speaker){
         try{
             text=removeBoundaryOverlap(text);
             if(text.isEmpty()) return;
@@ -1201,15 +1233,16 @@ public class TranscriptionService extends Service {
             if(key.length()>=12){lastTranscriptKey=key;lastTranscriptEnd=end;}
             lastTranscriptText=text;
             seq++;
+            String displayText=speaker==null?text:"Person "+(speaker+1)+": "+text;
             String line=String.format(Locale.US,"%02d:%02d:%02d,%03d --> %02d:%02d:%02d,%03d\n%s\n\n",
                 start/3600000,(start/60000)%60,(start/1000)%60,start%1000,
-                end/3600000,(end/60000)%60,(end/1000)%60,end%1000,text);
+                end/3600000,(end/60000)%60,(end/1000)%60,end%1000,displayText);
             try(FileOutputStream f=new FileOutputStream(srt,true)){ f.write(line.getBytes("UTF-8")); }
             syncPublicFile(srt,"application/x-subrip",false);
-            jsonSegments.add(new JsonSegment(start/10,end/10,text,null));
+            jsonSegments.add(new JsonSegment(start/10,end/10,text,speaker));
             recognizedWords+=wordCount(text);
             writeJson();
-            broadcast("FINAL",text);
+            broadcast("FINAL",displayText);
         }catch(Exception e){ broadcast("STATUS","Skrivfel: "+e.getMessage()); }
     }
 
@@ -1240,6 +1273,58 @@ public class TranscriptionService extends Service {
         return current;
     }
 
+    /**
+     * Lightweight online speaker clustering for the experimental toggle.
+     * Sherpa's embedding model gives a voice vector for each speech chunk;
+     * the manager keeps at most ten anonymous clusters for this session.
+     * This intentionally does not claim name recognition or overlap handling.
+     */
+    private static final class SpeakerChunkLabeler{
+        private static final int MAX_SPEAKERS=10;
+        private final SpeakerEmbeddingExtractor extractor;
+        private final SpeakerEmbeddingManager manager;
+
+        private SpeakerChunkLabeler(SpeakerEmbeddingExtractor ex){extractor=ex;manager=new SpeakerEmbeddingManager(ex.dim());}
+
+        static SpeakerChunkLabeler open(TranscriptionService service){
+            File model=new File(service.getExternalFilesDir(null),"models/diarization/embedding.onnx");
+            if(!model.isFile()||model.length()<1024*1024)return null;
+            try{
+                SpeakerEmbeddingExtractorConfig config=new SpeakerEmbeddingExtractorConfig(model.getAbsolutePath(),1,false,"cpu");
+                return new SpeakerChunkLabeler(new SpeakerEmbeddingExtractor(null,config));
+            }catch(Exception e){
+                Log.w("SpeakerDiarization","could not load embedding model",e);
+                return null;
+            }
+        }
+
+        Integer assign(short[] samples){
+            if(samples==null||samples.length<16000*2)return null;
+            int count=Math.min(samples.length,16000*6);
+            int offset=Math.max(0,(samples.length-count)/2);
+            float[] waveform=new float[count];
+            for(int i=0;i<count;i++)waveform[i]=samples[offset+i]/32768.0f;
+            OnlineStream stream=extractor.createStream();
+            try{
+                stream.acceptWaveform(waveform,16000);
+                stream.inputFinished();
+                if(!extractor.isReady(stream))return null;
+                float[] embedding=extractor.compute(stream);
+                if(embedding==null||embedding.length==0)return null;
+                String name=manager.search(embedding,0.55f);
+                if(name==null||name.trim().isEmpty()){
+                    if(manager.numSpeakers()>=MAX_SPEAKERS)return null;
+                    name="Person "+(manager.numSpeakers()+1);
+                    if(!manager.add(name,embedding))return null;
+                }
+                try{return Integer.parseInt(name.replace("Person ",""))-1;}catch(Exception ignored){return null;}
+            }finally{stream.release();}
+        }
+
+        int numSpeakers(){return manager.numSpeakers();}
+        void release(){manager.release();extractor.release();}
+    }
+
     /** Vibe-compatible JSON: start/stop are centiseconds, speaker is optional. */
     private synchronized void writeJson() throws IOException{
         if(json==null) return;
@@ -1261,6 +1346,9 @@ public class TranscriptionService extends Service {
             .append(",\n    \"max_battery_temperature_c\": ").append(String.format(Locale.US,"%.1f",maxBatteryTemperatureC))
             .append(",\n    \"max_skin_temperature_c\": ").append(String.format(Locale.US,"%.1f",maxSkinTemperatureC))
             .append(",\n    \"max_cpu_temperature_c\": ").append(String.format(Locale.US,"%.1f",maxCpuTemperatureC))
+            .append(",\n    \"speaker_diarization\": ").append(speakerLabelsUsed)
+            .append(",\n    \"speaker_count\": ").append(speakerCount)
+            .append(",\n    \"speaker_limit\": 10")
             .append("\n  },\n  \"segments\": [\n");
         for(int i=0;i<jsonSegments.size();i++){
             JsonSegment s=jsonSegments.get(i);
