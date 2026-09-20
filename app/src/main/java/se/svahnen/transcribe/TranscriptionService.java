@@ -38,6 +38,7 @@ public class TranscriptionService extends Service {
     private SpeakerChunkLabeler speakerLabeler;
     private boolean speakerLabelsUsed;
     private int speakerCount;
+    private int speakerLabelRecycles;
     private File srt;
     private File json;
     private String sessionStatus="active";
@@ -193,6 +194,7 @@ public class TranscriptionService extends Service {
             jsonSegments.clear();
             speakerLabelsUsed=false;
             speakerCount=0;
+            speakerLabelRecycles=0;
             speakerProcessedChunks=0;
             speakerInferenceMs=0;
             speakerMaxInferenceMs=0;
@@ -294,6 +296,7 @@ public class TranscriptionService extends Service {
                             }
                             long speakerMs=System.currentTimeMillis()-speakerStart;
                             speakerProcessedChunks++;
+                            speakerLabelRecycles=speakerLabeler==null? speakerLabelRecycles : speakerLabeler.recycledLabels();
                             speakerInferenceMs+=speakerMs;
                             speakerMaxInferenceMs=Math.max(speakerMaxInferenceMs,speakerMs);
                             Log.i("SpeakerTiming","embeddingMs="+speakerMs
@@ -1313,6 +1316,9 @@ public class TranscriptionService extends Service {
         private final SpeakerEmbeddingExtractor extractor;
         private final SpeakerEmbeddingManager manager;
         private final HashMap<String,Integer> prototypeCounts=new HashMap<>();
+        private final HashMap<String,Long> lastSeen=new HashMap<>();
+        private long activityTick;
+        private int recycledLabels;
 
         private SpeakerChunkLabeler(SpeakerEmbeddingExtractor ex){extractor=ex;manager=new SpeakerEmbeddingManager(ex.dim());}
 
@@ -1346,8 +1352,14 @@ public class TranscriptionService extends Service {
                 // the same anonymous person stable across changing sentences.
                 String name=manager.search(embedding,0.62f);
                 if(name==null||name.trim().isEmpty()){
-                    if(manager.numSpeakers()>=MAX_SPEAKERS)return null;
-                    name="Person "+(manager.numSpeakers()+1);
+                    if(manager.numSpeakers()>=MAX_SPEAKERS){
+                        name=leastRecentlyHeard();
+                        if(name==null||!manager.remove(name)) return null;
+                        prototypeCounts.remove(name);
+                        lastSeen.remove(name);
+                        recycledLabels++;
+                        Log.i("SpeakerDiarization","recycled inactive label="+name);
+                    }else name="Person "+(manager.numSpeakers()+1);
                     if(!manager.add(name,embedding))return null;
                     prototypeCounts.put(name,1);
                 } else {
@@ -1355,11 +1367,22 @@ public class TranscriptionService extends Service {
                     if(used<MAX_PROTOTYPES_PER_SPEAKER&&manager.add(name,embedding))
                         prototypeCounts.put(name,used+1);
                 }
+                lastSeen.put(name,++activityTick);
                 try{return Integer.parseInt(name.replace("Person ",""))-1;}catch(Exception ignored){return null;}
             }finally{stream.release();}
         }
 
+        private String leastRecentlyHeard(){
+            String oldest=null; long oldestTick=Long.MAX_VALUE;
+            for(String name:prototypeCounts.keySet()){
+                long tick=lastSeen.containsKey(name)?lastSeen.get(name):Long.MIN_VALUE;
+                if(oldest==null||tick<oldestTick){oldest=name;oldestTick=tick;}
+            }
+            return oldest;
+        }
+
         int numSpeakers(){return manager.numSpeakers();}
+        int recycledLabels(){return recycledLabels;}
         void release(){manager.release();extractor.release();}
     }
 
@@ -1392,6 +1415,7 @@ public class TranscriptionService extends Service {
             .append(",\n    \"speaker_diarization\": ").append(speakerLabelsUsed)
             .append(",\n    \"speaker_count\": ").append(speakerCount)
             .append(",\n    \"speaker_limit\": 10")
+            .append(",\n    \"speaker_label_recycles\": ").append(speakerLabelRecycles)
             .append(",\n    \"speaker_processed_chunks\": ").append(speakerProcessedChunks)
             .append(",\n    \"speaker_embedding_ms_total\": ").append(speakerInferenceMs)
             .append(",\n    \"speaker_embedding_ms_max\": ").append(speakerMaxInferenceMs)
