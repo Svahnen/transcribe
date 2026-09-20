@@ -50,6 +50,10 @@ public class TranscriptionService extends Service {
     private String lastTranscriptText="";
     private long lastTranscriptEnd=0;
     private long sessionStart;
+    // Absolute wall-clock metadata for consumers that need to map the
+    // Vibe-compatible relative segment offsets back to local date/time.
+    private String sessionStartedAtLocal="";
+    private String sessionStartedAtTimezone="";
     // Capture-quality counters are written into the session JSON. Dropped
     // words can never be known exactly because the audio was not decoded, so
     // the JSON stores both the raw dropped duration and a clearly labelled
@@ -78,6 +82,13 @@ public class TranscriptionService extends Service {
     private float maxSkinTemperatureC;
     private float maxCpuTemperatureC;
     private long lastThermalCheckMs;
+
+    private void beginSessionClock(){
+        sessionStart=System.currentTimeMillis();
+        Date started=new Date(sessionStart);
+        sessionStartedAtLocal=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX",Locale.US).format(started);
+        sessionStartedAtTimezone=TimeZone.getDefault().getID();
+    }
 
     @Override public void onCreate(){
         super.onCreate();
@@ -173,7 +184,7 @@ public class TranscriptionService extends Service {
                     broadcast("STATUS","Talaridentifiering saknar modeller • kör utan Person-etiketter");
                 } else broadcast("STATUS","Laddar experimentell talaridentifiering • max 10 personer…");
             }
-            sessionStart=System.currentTimeMillis();
+            beginSessionClock();
             String sessionName=newSessionName("");
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
@@ -928,7 +939,7 @@ public class TranscriptionService extends Service {
             File modelFile=selectWhisperFile();
             broadcast("STATUS","Laddar Whisper för ljudfil • "+modelFile.getName());
             engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),false);
-            sessionStart=System.currentTimeMillis();
+            beginSessionClock();
             String sessionName=newSessionName("-import");
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
@@ -1159,7 +1170,7 @@ public class TranscriptionService extends Service {
             enModel=new Model(enDir.getAbsolutePath());
             svRec=new Recognizer(svModel,16000.0f);
             enRec=new Recognizer(enModel,16000.0f);
-            sessionStart=System.currentTimeMillis();
+            beginSessionClock();
             srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),newSessionName("")+".srt");
             srt.getParentFile().mkdirs();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
@@ -1356,7 +1367,12 @@ public class TranscriptionService extends Service {
     private synchronized void writeJson() throws IOException{
         if(json==null) return;
         StringBuilder out=new StringBuilder(256+jsonSegments.size()*96);
-        out.append("{\n  \"status\": \"").append(sessionStatus).append("\",\n  \"processing_time_sec\": ")
+        out.append("{\n  \"status\": \"").append(sessionStatus)
+            .append("\",\n  \"started_at_local\": \"").append(jsonEscape(sessionStartedAtLocal))
+            .append("\",\n  \"started_at_epoch_ms\": ").append(sessionStart)
+            .append(",\n  \"started_at_timezone\": \"").append(jsonEscape(sessionStartedAtTimezone))
+            .append("\",\n  \"timestamp_note\": \"segment start/stop are centiseconds from started_at_epoch_ms\"")
+            .append(",\n  \"processing_time_sec\": ")
             .append(Math.max(0,(System.currentTimeMillis()-sessionStart)/1000L))
             .append(",\n  \"quality\": {\n")
             .append("    \"queue_dropped_chunks\": ").append(droppedQueueChunks)
