@@ -139,14 +139,19 @@ public class MainActivity extends AppCompatActivity {
     private View buildHistoryPage(){
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(0,dp(8),0,0);
         LinearLayout intro=card();intro.addView(label("Lokala sessioner",18,white));intro.addView(label("SRT + Vibe-kompatibel JSON sparas i Documents/Transcribe. Inga ljudfiler sparas.",13,muted));intro.addView(label("MVP-läge: live-transkribering i bakgrunden.",12,accent));box.addView(intro,full(dp(104)));
-        historySearch=new EditText(this);historySearch.setSingleLine(true);historySearch.setTextSize(15);historySearch.setTextColor(white);historySearch.setHintTextColor(muted);historySearch.setHint("Sök i transkript, datum eller tid …");historySearch.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);historySearch.setPadding(dp(16),0,dp(16),0);historySearch.setBackground(shape(panel2,15));
-        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,dp(50));sp.setMargins(0,dp(10),0,0);box.addView(historySearch,sp);
+        historySearch=new EditText(this);historySearch.setSingleLine(true);historySearch.setTextSize(15);historySearch.setTextColor(white);historySearch.setHintTextColor(muted);historySearch.setHint("Sök i transkript, datum eller tid …");historySearch.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);historySearch.setPadding(dp(16),0,dp(52),0);historySearch.setBackground(shape(panel2,15));
+        FrameLayout searchBox=new FrameLayout(this);
+        searchBox.addView(historySearch,new FrameLayout.LayoutParams(-1,-1));
+        TextView clearSearch=text("×",28,muted);clearSearch.setGravity(Gravity.CENTER);clearSearch.setContentDescription("Rensa sökning");clearSearch.setPadding(0,0,dp(2),dp(2));clearSearch.setVisibility(View.GONE);clearSearch.setClickable(true);
+        FrameLayout.LayoutParams clearParams=new FrameLayout.LayoutParams(dp(52),-1,Gravity.END);searchBox.addView(clearSearch,clearParams);
+        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,dp(50));sp.setMargins(0,dp(10),0,0);box.addView(searchBox,sp);
         historyResultCount=label("",12,muted);historyResultCount.setPadding(dp(4),dp(7),dp(4),0);box.addView(historyResultCount,full(dp(28)));
         historyList=new LinearLayout(this);historyList.setOrientation(LinearLayout.VERTICAL);historyList.setPadding(0,dp(12),0,dp(8));
         ScrollView s=new ScrollView(this);s.addView(historyList);box.addView(s,new LinearLayout.LayoutParams(-1,0,1));
         Button importAudio=actionButton("IMPORTERA LJUDFIL",panel2);box.addView(importAudio,full(dp(50)));importAudio.setOnClickListener(v->pickAudio());
         Button folder=actionButton("ÖPPNA FILMAPP",panel2);box.addView(folder,full(dp(50)));folder.setOnClickListener(v->openFolder());
-        historySearch.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){refreshHistory();}public void afterTextChanged(Editable e){}});
+        clearSearch.setOnClickListener(v->historySearch.setText(""));
+        historySearch.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){clearSearch.setVisibility(s.length()>0?View.VISIBLE:View.GONE);refreshHistory();}public void afterTextChanged(Editable e){}});
         return box;
     }
 
