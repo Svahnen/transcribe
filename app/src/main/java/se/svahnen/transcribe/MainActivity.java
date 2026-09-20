@@ -301,10 +301,25 @@ public class MainActivity extends AppCompatActivity {
             fs.add(json.isFile()?json:candidate);
         }
         String query=historySearch==null?"":historySearch.getText().toString().trim();
+        // A process killed by Android/OxygenOS may leave its last JSON with
+        // status=active because the service never reached its finally block.
+        // The badge must represent the one session that is live now, not every
+        // historical file that was once active. The list is newest-first.
+        File liveSession=null;
+        boolean liveService=isCaptureServiceRunning()
+            && !getSharedPreferences("settings",MODE_PRIVATE).contains("file_uri");
+        if(liveService){
+            for(File candidate:fs){
+                if(!candidate.getName().endsWith(".json"))continue;
+                HistoryMeta candidateMeta=readHistoryMeta(candidate);
+                if(candidateMeta.live){liveSession=candidate;break;}
+            }
+        }
         int matching=0;
         int shown=0;
         for(File f:fs){
             HistoryMeta h=readHistoryMeta(f);
+            h.live=h.live&&liveSession!=null&&f.equals(liveSession);
             if(!matchesHistory(h,f,query))continue;
             matching++;
             if(shown>=MAX_HISTORY_SESSIONS)continue;
