@@ -311,7 +311,7 @@ public class MainActivity extends AppCompatActivity {
             TextView hint=label("SRT + JSON  •  tryck för att öppna",11,muted);hint.setPadding(dp(2),0,0,0);actions.addView(hint,new LinearLayout.LayoutParams(0,-2,1));
             Button delete=actionButton("RADERA",Color.rgb(76,45,48));delete.setTextSize(11);delete.setContentDescription("Radera "+h.dateLabel);actions.addView(delete,new LinearLayout.LayoutParams(dp(86),dp(38)));row.addView(actions);
             LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.setMargins(0,0,0,dp(9));historyList.addView(row,rp);
-            row.setOnClickListener(v->showTranscript(f));
+            row.setOnClickListener(v->showTranscript(f,query));
             delete.setOnClickListener(v->confirmDelete(f,h));
         }
         if(historyResultCount!=null)historyResultCount.setText(shown+" av "+fs.length+" sessioner"+(query.isEmpty()?"":" • fuzzy-sökning aktiv"));
@@ -446,11 +446,12 @@ public class MainActivity extends AppCompatActivity {
     }
     private String formatDuration(long ms){long sec=Math.max(0,ms/1000);long min=sec/60;sec%=60;return min>0?min+" min "+sec+" sek":sec+" sek";}
 
-    private void showTranscript(File srtFile){
+    private void showTranscript(File srtFile,String searchQuery){
         try{
             String body=readUtf8(srtFile);
             HistoryMeta h=readHistoryMeta(srtFile);
             List<TranscriptCue> cues=parseCues(body);
+            int targetCue=findRelevantCueIndex(cues,searchQuery);
             Dialog dialog=new Dialog(this);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -468,8 +469,10 @@ public class MainActivity extends AppCompatActivity {
             LinearLayout cueList=new LinearLayout(this);cueList.setOrientation(LinearLayout.VERTICAL);cueList.setPadding(0,dp(2),0,dp(78));
             if(cues.isEmpty()){
                 TextView empty=label("(ingen text ännu)",17,muted);empty.setPadding(dp(16),dp(22),dp(16),dp(22));empty.setBackground(shape(panel,16));cueList.addView(empty);
-            }else for(TranscriptCue cue:cues){
+            }else for(int cueIndex=0;cueIndex<cues.size();cueIndex++){
+                TranscriptCue cue=cues.get(cueIndex);
                 LinearLayout card=card();card.setPadding(dp(14),dp(11),dp(14),dp(12));
+                if(cueIndex==targetCue)card.setBackground(shape(Color.rgb(39,66,59),16));
                 TextView time=label(cue.start+"  →  "+cue.end,12,accent);time.setTypeface(Typeface.DEFAULT,Typeface.BOLD);time.setPadding(0,0,0,dp(6));card.addView(time);
                 TextView transcript=label(cue.text,17,white);transcript.setTextIsSelectable(true);transcript.setLineSpacing(0,1.05f);transcript.setPadding(0,0,0,0);card.addView(transcript);
                 LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.setMargins(0,0,0,dp(10));cueList.addView(card,cp);
@@ -484,9 +487,28 @@ public class MainActivity extends AppCompatActivity {
             close.setOnClickListener(v->dialog.dismiss());
             copy.setOnClickListener(v->copyTranscript(cues));
             dialog.setContentView(root);dialog.show();
+            if(targetCue>=0)scroll.post(()->{if(targetCue<cueList.getChildCount())scroll.smoothScrollTo(0,Math.max(0,cueList.getChildAt(targetCue).getTop()-dp(18)));});
             Window w=dialog.getWindow();
             if(w!=null){w.setBackgroundDrawable(new ColorDrawable(bg));w.setLayout(-1,-1);w.setStatusBarColor(bg);w.setNavigationBarColor(bg);}
         }catch(Exception e){new AlertDialog.Builder(this).setTitle("Kunde inte läsa sessionen").setMessage(e.getMessage()).setPositiveButton("OK",null).show();}
+    }
+
+    private int findRelevantCueIndex(List<TranscriptCue> cues,String query){
+        String normalized=normalizeSearch(query);
+        if(normalized.isEmpty())return -1;
+        String[] tokens=normalized.split("\\s+");
+        for(int i=0;i<cues.size();i++){
+            String hay=normalizeSearch(cues.get(i).text);
+            for(String token:tokens)if(!token.isEmpty()&&hay.contains(token))return i;
+        }
+        // Keep the same small fuzzy tolerance as the history filter for names
+        // or words that Whisper rendered slightly differently.
+        for(int i=0;i<cues.size();i++){
+            String[] words=normalizeSearch(cues.get(i).text).split("[^\\p{L}\\p{N}]+");
+            for(String token:tokens)for(String word:words)
+                if(!token.isEmpty()&&!word.isEmpty()&&levenshtein(token,word)<=Math.max(1,Math.min(2,token.length()/4)))return i;
+        }
+        return -1;
     }
 
     private static class TranscriptCue{String start,end,text;TranscriptCue(String a,String b,String c){start=a;end=b;text=c;}}
