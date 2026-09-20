@@ -29,6 +29,8 @@ import java.util.*;
 
 public class MainActivity extends AppCompatActivity {
     private static final int PICK_AUDIO=43;
+    private static final int MAX_VISIBLE_CUES=800;
+    private static final int MAX_HISTORY_SESSIONS=500;
     private Spinner modelMode;
     private TextView status, live, pageTitle, sessionHint;
     private Button captureToggle;
@@ -299,10 +301,13 @@ public class MainActivity extends AppCompatActivity {
             fs.add(json.isFile()?json:candidate);
         }
         String query=historySearch==null?"":historySearch.getText().toString().trim();
+        int matching=0;
         int shown=0;
         for(File f:fs){
             HistoryMeta h=readHistoryMeta(f);
             if(!matchesHistory(h,f,query))continue;
+            matching++;
+            if(shown>=MAX_HISTORY_SESSIONS)continue;
             shown++;
             LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(dp(16),dp(14),dp(16),dp(14));row.setBackground(shape(panel,16));
             LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -323,7 +328,10 @@ public class MainActivity extends AppCompatActivity {
             row.setOnClickListener(v->showTranscript(f,query));
             delete.setOnClickListener(v->confirmDelete(f,h));
         }
-        if(historyResultCount!=null)historyResultCount.setText(shown+" av "+fs.size()+" sessioner"+(query.isEmpty()?"":" • fuzzy-sökning aktiv"));
+        if(historyResultCount!=null){
+            String capNote=matching>shown?" • visar de senaste "+MAX_HISTORY_SESSIONS:"";
+            historyResultCount.setText(shown+" av "+matching+" matchande sessioner"+capNote+(query.isEmpty()?"":" • fuzzy-sökning aktiv"));
+        }
         if(shown==0){TextView empty=label("Inget matchade sökningen.\n\nProva ett namn, ett ord eller datum som 20260919.",14,muted);empty.setPadding(dp(16),dp(20),dp(16),dp(20));empty.setBackground(shape(panel,18));historyList.addView(empty);}
     }
 
@@ -490,6 +498,15 @@ public class MainActivity extends AppCompatActivity {
             HistoryMeta h=readHistoryMeta(srtFile);
             List<TranscriptCue> cues=srtFile.getName().endsWith(".json")?parseJsonCues(body):parseCues(body);
             int targetCue=findRelevantCueIndex(cues,searchQuery);
+            int firstVisibleCue=0;
+            if(cues.size()>MAX_VISIBLE_CUES){
+                firstVisibleCue=targetCue>=0
+                    ?Math.max(0,Math.min(targetCue-MAX_VISIBLE_CUES/3,cues.size()-MAX_VISIBLE_CUES))
+                    :cues.size()-MAX_VISIBLE_CUES;
+            }
+            int visibleEnd=Math.min(cues.size(),firstVisibleCue+MAX_VISIBLE_CUES);
+            List<TranscriptCue> visibleCues=cues.subList(firstVisibleCue,visibleEnd);
+            int visibleTarget=targetCue>=firstVisibleCue&&targetCue<visibleEnd?targetCue-firstVisibleCue:-1;
             Dialog dialog=new Dialog(this);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -502,15 +519,17 @@ public class MainActivity extends AppCompatActivity {
             top.addView(heading);
             Button copy=actionButton("KOPIERA",panel2);copy.setTextSize(11);copy.setContentDescription("Kopiera transkript");top.addView(copy,new LinearLayout.LayoutParams(dp(96),dp(42)));
             root.addView(top,new LinearLayout.LayoutParams(-1,dp(58)));
-            TextView sub=label("JSON  •  lokalt sparad  •  tryck tillbaka för historiken",12,muted);sub.setPadding(dp(52),0,0,dp(12));root.addView(sub);
+            String subText="JSON  •  lokalt sparad  •  tryck tillbaka för historiken";
+            if(cues.size()>MAX_VISIBLE_CUES)subText="JSON  •  lång session: visar "+(firstVisibleCue+1)+"–"+visibleEnd+" av "+cues.size()+" segment • sök för att hoppa";
+            TextView sub=label(subText,12,muted);sub.setPadding(dp(52),0,0,dp(12));root.addView(sub);
 
             LinearLayout cueList=new LinearLayout(this);cueList.setOrientation(LinearLayout.VERTICAL);cueList.setPadding(0,dp(2),0,dp(78));
             if(cues.isEmpty()){
                 TextView empty=label("(ingen text ännu)",17,muted);empty.setPadding(dp(16),dp(22),dp(16),dp(22));empty.setBackground(shape(panel,16));cueList.addView(empty);
-            }else for(int cueIndex=0;cueIndex<cues.size();cueIndex++){
-                TranscriptCue cue=cues.get(cueIndex);
+            }else for(int cueIndex=0;cueIndex<visibleCues.size();cueIndex++){
+                TranscriptCue cue=visibleCues.get(cueIndex);
                 LinearLayout card=card();card.setPadding(dp(14),dp(11),dp(14),dp(12));
-                if(cueIndex==targetCue)card.setBackground(shape(Color.rgb(39,66,59),16));
+                if(cueIndex==visibleTarget)card.setBackground(shape(Color.rgb(39,66,59),16));
                 TextView time=label(cue.start+"  →  "+cue.end,12,accent);time.setTypeface(Typeface.DEFAULT,Typeface.BOLD);time.setPadding(0,0,0,dp(6));card.addView(time);
                 TextView transcript=label(cue.text,17,white);transcript.setTextIsSelectable(true);transcript.setLineSpacing(0,1.05f);transcript.setPadding(0,0,0,0);card.addView(transcript);
                 LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.setMargins(0,0,0,dp(10));cueList.addView(card,cp);
@@ -525,7 +544,7 @@ public class MainActivity extends AppCompatActivity {
             close.setOnClickListener(v->dialog.dismiss());
             copy.setOnClickListener(v->copyTranscript(cues));
             dialog.setContentView(root);dialog.show();
-            if(targetCue>=0)scroll.post(()->{if(targetCue<cueList.getChildCount())scroll.smoothScrollTo(0,Math.max(0,cueList.getChildAt(targetCue).getTop()-dp(18)));});
+            if(visibleTarget>=0)scroll.post(()->{if(visibleTarget<cueList.getChildCount())scroll.smoothScrollTo(0,Math.max(0,cueList.getChildAt(visibleTarget).getTop()-dp(18)));});
             Window w=dialog.getWindow();
             if(w!=null){w.setBackgroundDrawable(new ColorDrawable(bg));w.setLayout(-1,-1);w.setStatusBarColor(bg);w.setNavigationBarColor(bg);}
         }catch(Exception e){new AlertDialog.Builder(this).setTitle("Kunde inte läsa sessionen").setMessage(e.getMessage()).setPositiveButton("OK",null).show();}

@@ -28,6 +28,7 @@ import java.util.concurrent.*;
 public class TranscriptionService extends Service {
     private static final String CH="transcribe";
     private static final int NOTIFY=7;
+    private static final long MAX_SESSION_MS=24L*60L*60L*1000L;
     private volatile boolean running;
     private Thread worker;
     private Model svModel, enModel;
@@ -49,6 +50,8 @@ public class TranscriptionService extends Service {
     private String lastTranscriptText="";
     private long lastTranscriptEnd=0;
     private long sessionStart;
+    private String sessionCompletionReason="";
+    private volatile boolean inferenceBusy;
     // Absolute wall-clock metadata for consumers that need to map the
     // Vibe-compatible relative segment offsets back to local date/time.
     private String sessionStartedAtLocal="";
@@ -188,6 +191,7 @@ public class TranscriptionService extends Service {
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
             json.getParentFile().mkdirs();
             sessionStatus="active";
+            sessionCompletionReason="";
             jsonSegments.clear();
             speakerLabelsUsed=false;
             speakerCount=0;
@@ -201,6 +205,7 @@ public class TranscriptionService extends Service {
             lastTranscriptText="";
             lastTranscriptEnd=0;
             resetQualityCounters();
+            try{writeJson();}catch(Exception ignored){}
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
             activeRecorder=ar;
@@ -213,6 +218,8 @@ public class TranscriptionService extends Service {
                     while(running || !queue.isEmpty()){
                         WhisperChunk c=queue.poll(500,TimeUnit.MILLISECONDS);
                         if(c==null) continue;
+                        inferenceBusy=true;
+                        try{
                         // Do not keep burning CPU while Android reports severe
                         // thermal pressure. The capture loop remains alive,
                         // but this in-memory chunk is intentionally dropped so
@@ -304,7 +311,8 @@ public class TranscriptionService extends Service {
                             speakerLabelsUsed=true;
                             speakerCount=Math.max(speakerCount,speakerLabeler==null?speaker+1:speakerLabeler.numSpeakers());
                         }
-                        if(!text.isEmpty()) appendDecoded(decoded,c.startMs,c.endMs,text,speaker);
+                        if(!text.isEmpty()) appendDecoded(decoded,c.startMs,c.endMs,text,speaker,c.sessionEpochMs);
+                        }finally{inferenceBusy=false;}
                     }
                 }catch(Exception e){
                     if(running) broadcast("STATUS","Whisper-fel: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
@@ -385,6 +393,10 @@ public class TranscriptionService extends Service {
                 // into many tiny files without making silence start a chunk.
                 double continueThreshold=Math.max(13.0,noiseRms*1.03+4.0);
                 long now=System.currentTimeMillis()-sessionStart;
+                if(now>=MAX_SESSION_MS&&!speechSeen&&active.isEmpty()&&queue.isEmpty()&&!inferenceBusy){
+                    rotateWhisperJsonSession();
+                    now=System.currentTimeMillis()-sessionStart;
+                }
                 // In a car or other noisy room, useful speech may not cross a
                 // high absolute gate even though it is clearly above the
                 // current noise floor. Keep both tests conservative and still
@@ -422,7 +434,7 @@ public class TranscriptionService extends Service {
                 boolean end=speechSeen && ((now-lastVoice>1800 && active.size()>=16000*4)||(active.size()>=maxChunkSamples));
                 if(end){
                     short[] chunk=new short[active.size()]; for(int k=0;k<chunk.length;k++)chunk[k]=active.get(k);
-                        WhisperChunk next=new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold);
+                        WhisperChunk next=new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold,sessionStart);
                         if(!queue.offer(next)){
                         // Never let a long meeting grow an unbounded latency
                         // tail. The base model is slower than continuous speech
@@ -506,10 +518,10 @@ public class TranscriptionService extends Service {
     }
 
     private static final class WhisperChunk{
-        final short[] samples; final long startMs,endMs;
+        final short[] samples; final long startMs,endMs,sessionEpochMs;
         final int strongBlocks; final double peakVoiceRms,startThreshold;
-        WhisperChunk(short[] s,long start,long end,int strong,double peak,double threshold){
-            samples=s;startMs=start;endMs=end;strongBlocks=strong;peakVoiceRms=peak;startThreshold=threshold;
+        WhisperChunk(short[] s,long start,long end,int strong,double peak,double threshold,long epoch){
+            samples=s;startMs=start;endMs=end;strongBlocks=strong;peakVoiceRms=peak;startThreshold=threshold;sessionEpochMs=epoch;
         }
     }
 
@@ -839,7 +851,7 @@ public class TranscriptionService extends Service {
             .replace('þ','t').replace('Þ','T');
     }
 
-    private void appendDecoded(WhisperDecoded decoded,long chunkStart,long chunkEnd,String fallback,Integer speaker){
+    private void appendDecoded(WhisperDecoded decoded,long chunkStart,long chunkEnd,String fallback,Integer speaker,long sourceSessionStart){
         boolean wrote=false;
         List<WhisperSegmentText> segments=decoded.getSegments();
         if(segments!=null) for(WhisperSegmentText segment:segments){
@@ -849,10 +861,10 @@ public class TranscriptionService extends Service {
             long end=chunkStart+Math.max(segment.getStartMs()+1,segment.getEndMs());
             start=Math.min(start,chunkEnd);
             end=Math.min(Math.max(start+1,end),chunkEnd);
-            appendAt(text,start,end,speaker);
+            appendAt(text,start,end,speaker,sourceSessionStart);
             wrote=true;
         }
-        if(!wrote&&!fallback.isEmpty()) appendAt(fallback,chunkStart,chunkEnd,speaker);
+        if(!wrote&&!fallback.isEmpty()) appendAt(fallback,chunkStart,chunkEnd,speaker,sourceSessionStart);
     }
 
     private boolean sameWords(String[] words,int a,int b,int n){
@@ -941,7 +953,8 @@ public class TranscriptionService extends Service {
             beginSessionClock();
             String sessionName=newSessionName("-import");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            json.getParentFile().mkdirs(); sessionStatus="active"; jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
+            json.getParentFile().mkdirs(); sessionStatus="active"; sessionCompletionReason=""; jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
+            try{writeJson();}catch(Exception ignored){}
 
             extractor=new MediaExtractor();
             extractor.setDataSource(this,Uri.parse(inputFileUri),null);
@@ -1131,7 +1144,7 @@ public class TranscriptionService extends Service {
                 if(textQuality(corrected,correctionLanguage)>=textQuality(text,correctionLanguage)||(hasRepeatedPhrase(text)&&!hasRepeatedPhrase(corrected))){text=corrected;decoded=correctedDecoded;}
             }
             String stable=stableLanguage(text);if(stable!=null)lastStableLanguage[0]=stable;
-            if(!text.isEmpty())appendDecoded(decoded,startMs,endMs,text,null);
+            if(!text.isEmpty())appendDecoded(decoded,startMs,endMs,text,null,sessionStart);
             wav.delete();
         }catch(Exception e){broadcast("STATUS","Whisper-fel i fil: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));}
     }
@@ -1243,12 +1256,61 @@ public class TranscriptionService extends Service {
         return m.group(1).replace("\\\\\"","\\\"").replace("\\\\n"," ").trim();
     }
 
+    /** Finish a long-running JSON session without releasing the audio/model pipeline. */
+    private synchronized void rotateWhisperJsonSession(){
+        if(json==null)return;
+        sessionStatus="completed";
+        sessionCompletionReason="max_duration_24h";
+        try{writeJson();}catch(Exception e){Log.w("TranscribeSession","could not finalize 24h session",e);}
+        if(speakerLabeler!=null){speakerLabeler.release();speakerLabeler=null;}
+        if(speakerDiarizationEnabled){
+            speakerLabeler=SpeakerChunkLabeler.open(this);
+            if(speakerLabeler==null){
+                speakerDiarizationEnabled=false;
+                broadcast("STATUS","Talaridentifiering saknar modeller efter sessionsbyte • fortsätter utan labels");
+            }
+        }
+        beginSessionClock();
+        String sessionName=newSessionName("");
+        json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
+        json.getParentFile().mkdirs();
+        sessionStatus="active";
+        sessionCompletionReason="";
+        jsonSegments.clear();
+        speakerLabelsUsed=false;
+        speakerCount=0;
+        speakerLabelRecycles=0;
+        speakerProcessedChunks=0;
+        speakerInferenceMs=0;
+        speakerMaxInferenceMs=0;
+        publicJson=null;
+        lastSrtEnd=0;
+        lastTranscriptKey="";
+        lastTranscriptText="";
+        lastTranscriptEnd=0;
+        resetQualityCounters();
+        try{writeJson();}catch(Exception ignored){}
+        broadcast("STATUS","Ny transkriberingssession startad efter 24 timmar");
+    }
+
     private synchronized void append(String text){ appendAt(text,Math.max(0,System.currentTimeMillis()-sessionStart-2500),Math.max(0,System.currentTimeMillis()-sessionStart),null); }
     private synchronized void appendAt(String text,long start,long end){ appendAt(text,start,end,null); }
-    private synchronized void appendAt(String text,long start,long end,Integer speaker){
+    private synchronized void appendAt(String text,long start,long end,Integer speaker){ appendAt(text,start,end,speaker,sessionStart); }
+    private synchronized void appendAt(String text,long start,long end,Integer speaker,long sourceSessionStart){
         try{
             text=removeBoundaryOverlap(text);
             if(text.isEmpty()) return;
+            long segmentDuration=Math.max(1,end-start);
+            if(sourceSessionStart!=0&&sourceSessionStart!=sessionStart){
+                // A chunk from just before the 24h boundary may still be queued.
+                // Keep it, but rebase it into the new JSON session.
+                start=0;
+                end=segmentDuration;
+            }else if(sessionStart>0&&System.currentTimeMillis()-sessionStart>=MAX_SESSION_MS){
+                rotateWhisperJsonSession();
+                start=0;
+                end=segmentDuration;
+            }
             // VAD pre-roll and a new speech start can overlap by a few ms.
             // Keep the JSON segment timeline monotonic and non-overlapping.
             String key=text.toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö0-9]+"," ").trim();
@@ -1385,6 +1447,7 @@ public class TranscriptionService extends Service {
             .append("\",\n  \"started_at_epoch_ms\": ").append(sessionStart)
             .append(",\n  \"started_at_timezone\": \"").append(jsonEscape(sessionStartedAtTimezone))
             .append("\",\n  \"timestamp_note\": \"segment start/stop are centiseconds from started_at_epoch_ms\"")
+            .append(sessionCompletionReason.isEmpty()?"":",\n  \"completion_reason\": \""+jsonEscape(sessionCompletionReason)+"\"")
             .append(",\n  \"processing_time_sec\": ")
             .append(Math.max(0,(System.currentTimeMillis()-sessionStart)/1000L))
             .append(",\n  \"quality\": {\n")
