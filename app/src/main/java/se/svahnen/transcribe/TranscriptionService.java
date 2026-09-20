@@ -61,6 +61,9 @@ public class TranscriptionService extends Service {
     private long noSpeechChunks;
     private long processedChunks;
     private long recognizedWords;
+    private long speakerProcessedChunks;
+    private long speakerInferenceMs;
+    private long speakerMaxInferenceMs;
     private AutomaticGainControl agc;
     private NoiseSuppressor noiseSuppressor;
     private boolean micSilenced;
@@ -179,6 +182,9 @@ public class TranscriptionService extends Service {
             jsonSegments.clear();
             speakerLabelsUsed=false;
             speakerCount=0;
+            speakerProcessedChunks=0;
+            speakerInferenceMs=0;
+            speakerMaxInferenceMs=0;
             publicSrt=null;
             publicJson=null;
             lastSrtEnd=0;
@@ -269,11 +275,20 @@ public class TranscriptionService extends Service {
                         wav.delete();
                         Integer speaker=null;
                         if(!text.isEmpty()&&speakerLabeler!=null){
+                            long speakerStart=System.currentTimeMillis();
                             try{speaker=speakerLabeler.assign(c.samples);}catch(Exception e){
                                 Log.w("SpeakerDiarization","disabled after embedding error",e);
                                 speakerLabeler.release(); speakerLabeler=null; speakerDiarizationEnabled=false;
                                 broadcast("STATUS","Talaridentifiering pausad • transkribering fortsätter");
                             }
+                            long speakerMs=System.currentTimeMillis()-speakerStart;
+                            speakerProcessedChunks++;
+                            speakerInferenceMs+=speakerMs;
+                            speakerMaxInferenceMs=Math.max(speakerMaxInferenceMs,speakerMs);
+                            Log.i("SpeakerTiming","embeddingMs="+speakerMs
+                                +" chunkMs="+(c.endMs-c.startMs)
+                                +" speaker="+(speaker==null?"unknown":speaker+1)
+                                +" count="+(speakerLabeler==null?0:speakerLabeler.numSpeakers()));
                         }
                         if(speaker!=null){
                             speakerLabelsUsed=true;
@@ -298,13 +313,15 @@ public class TranscriptionService extends Service {
             // accuracy. Silence still closes a chunk early.
             // Kroko gets more context to avoid chopping sentence starts and
             // ends. Its measured ~2.5 s/12 s throughput leaves headroom for
-            // this older handset while keeping live delay moderate.
+            // this older handset while keeping live delay moderate. The
+            // experimental speaker mode deliberately uses short windows so a
+            // turn change is less likely to be hidden inside one label.
             // Tiny is the only model that has returned within a minute on
             // this handset. Use shorter windows for its realtime profile so
             // the queue can recover instead of accumulating an 8-second
             // latency tail; quality mode keeps its separate 8-second path.
             final int maxChunkSamples="realtime".equals(modelMode)?16000*4
-                :"kroko".equals(modelMode)?16000*12:16000*8;
+                :"kroko".equals(modelMode)?(speakerDiarizationEnabled?16000*6:16000*12):16000*8;
             long lastMicStateCheck=0;
             boolean queueDropWarned=false;
             broadcast("STATUS","Lyssnar • "+("sherpa".equals(modelMode)
@@ -1281,8 +1298,10 @@ public class TranscriptionService extends Service {
      */
     private static final class SpeakerChunkLabeler{
         private static final int MAX_SPEAKERS=10;
+        private static final int MAX_PROTOTYPES_PER_SPEAKER=4;
         private final SpeakerEmbeddingExtractor extractor;
         private final SpeakerEmbeddingManager manager;
+        private final HashMap<String,Integer> prototypeCounts=new HashMap<>();
 
         private SpeakerChunkLabeler(SpeakerEmbeddingExtractor ex){extractor=ex;manager=new SpeakerEmbeddingManager(ex.dim());}
 
@@ -1311,11 +1330,19 @@ public class TranscriptionService extends Service {
                 if(!extractor.isReady(stream))return null;
                 float[] embedding=extractor.compute(stream);
                 if(embedding==null||embedding.length==0)return null;
-                String name=manager.search(embedding,0.55f);
+                // A stricter threshold avoids turning normal room/turn-taking
+                // variation into a new person. A few bounded prototypes keep
+                // the same anonymous person stable across changing sentences.
+                String name=manager.search(embedding,0.62f);
                 if(name==null||name.trim().isEmpty()){
                     if(manager.numSpeakers()>=MAX_SPEAKERS)return null;
                     name="Person "+(manager.numSpeakers()+1);
                     if(!manager.add(name,embedding))return null;
+                    prototypeCounts.put(name,1);
+                } else {
+                    int used=prototypeCounts.containsKey(name)?prototypeCounts.get(name):1;
+                    if(used<MAX_PROTOTYPES_PER_SPEAKER&&manager.add(name,embedding))
+                        prototypeCounts.put(name,used+1);
                 }
                 try{return Integer.parseInt(name.replace("Person ",""))-1;}catch(Exception ignored){return null;}
             }finally{stream.release();}
@@ -1349,6 +1376,9 @@ public class TranscriptionService extends Service {
             .append(",\n    \"speaker_diarization\": ").append(speakerLabelsUsed)
             .append(",\n    \"speaker_count\": ").append(speakerCount)
             .append(",\n    \"speaker_limit\": 10")
+            .append(",\n    \"speaker_processed_chunks\": ").append(speakerProcessedChunks)
+            .append(",\n    \"speaker_embedding_ms_total\": ").append(speakerInferenceMs)
+            .append(",\n    \"speaker_embedding_ms_max\": ").append(speakerMaxInferenceMs)
             .append("\n  },\n  \"segments\": [\n");
         for(int i=0;i<jsonSegments.size();i++){
             JsonSegment s=jsonSegments.get(i);
