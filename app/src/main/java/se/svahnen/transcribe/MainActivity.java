@@ -295,6 +295,10 @@ public class MainActivity extends AppCompatActivity {
             LinearLayout headingText=new LinearLayout(this);headingText.setOrientation(LinearLayout.VERTICAL);headingText.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
             TextView date=label(h.dateLabel,17,white);date.setTypeface(Typeface.DEFAULT,Typeface.BOLD);date.setPadding(0,0,0,dp(3));headingText.addView(date);
             TextView session=label("Session • "+h.timeLabel,12,muted);session.setPadding(0,0,0,0);headingText.addView(session);heading.addView(headingText);
+            if(h.live){
+                TextView liveBadge=label("LIVE",11,Color.rgb(255,150,150));liveBadge.setGravity(Gravity.CENTER);liveBadge.setTypeface(Typeface.DEFAULT,Typeface.BOLD);liveBadge.setPadding(dp(8),0,dp(8),0);liveBadge.setBackground(shape(Color.rgb(92,35,42),20));
+                heading.addView(liveBadge,new LinearLayout.LayoutParams(-2,dp(30)));
+            }
             TextView badge=label(h.qualityLabel,11,h.qualityGood?accent:Color.rgb(245,184,91));badge.setGravity(Gravity.CENTER);badge.setPadding(dp(8),0,dp(8),0);badge.setBackground(shape(h.qualityGood?Color.rgb(28,67,59):Color.rgb(76,59,29),20));heading.addView(badge,new LinearLayout.LayoutParams(-2,dp(30)));row.addView(heading);
             TextView details=label(h.durationLabel+"  •  "+h.wordCount+" ord  •  "+Math.max(1,f.length()/1024)+" KB",12,muted);details.setPadding(dp(2),dp(9),0,dp(2));row.addView(details);
             TextView preview=label(h.preview.isEmpty()?"(ingen text ännu)":"\""+h.preview+"\"",13,white);preview.setMaxLines(2);preview.setEllipsize(android.text.TextUtils.TruncateAt.END);preview.setPadding(dp(2),dp(3),0,dp(2));row.addView(preview);
@@ -370,7 +374,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static class HistoryMeta{
         String dateLabel="Okänt datum",timeLabel="lokal session",durationLabel="okänd längd",preview="";
-        int wordCount=0; boolean qualityGood=true; String qualityLabel="✓ stabil";
+        int wordCount=0; boolean qualityGood=true,live; String qualityLabel="✓ stabil";
     }
 
     private HistoryMeta readHistoryMeta(File srt){
@@ -413,6 +417,7 @@ public class MainActivity extends AppCompatActivity {
         String meta=readUtf8(json);
         int dropped=number(meta,"queue_dropped_chunks");
         int thermal=number(meta,"thermal_pause_events");
+        h.live=meta.contains("\"status\": \"active\"")||meta.contains("\"status\":\"active\"");
         if(dropped>0){h.qualityGood=false;h.qualityLabel="⚠ "+dropped+" tappade";}
         else if(thermal>0){h.qualityGood=false;h.qualityLabel="⚠ värmepaus";}
         else if(!meta.isEmpty())h.qualityLabel="✓ inga tappade";
@@ -455,7 +460,7 @@ public class MainActivity extends AppCompatActivity {
             root.addView(top,new LinearLayout.LayoutParams(-1,dp(58)));
             TextView sub=label("SRT + JSON  •  lokalt sparad  •  tryck tillbaka för historiken",12,muted);sub.setPadding(dp(52),0,0,dp(12));root.addView(sub);
 
-            LinearLayout cueList=new LinearLayout(this);cueList.setOrientation(LinearLayout.VERTICAL);cueList.setPadding(0,dp(2),0,dp(18));
+            LinearLayout cueList=new LinearLayout(this);cueList.setOrientation(LinearLayout.VERTICAL);cueList.setPadding(0,dp(2),0,dp(78));
             if(cues.isEmpty()){
                 TextView empty=label("(ingen text ännu)",17,muted);empty.setPadding(dp(16),dp(22),dp(16),dp(22));empty.setBackground(shape(panel,16));cueList.addView(empty);
             }else for(TranscriptCue cue:cues){
@@ -464,7 +469,13 @@ public class MainActivity extends AppCompatActivity {
                 TextView transcript=label(cue.text,17,white);transcript.setTextIsSelectable(true);transcript.setLineSpacing(0,1.05f);transcript.setPadding(0,0,0,0);card.addView(transcript);
                 LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.setMargins(0,0,0,dp(10));cueList.addView(card,cp);
             }
-            ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(cueList);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+            FrameLayout transcriptViewport=new FrameLayout(this);
+            ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);scroll.addView(cueList,new ScrollView.LayoutParams(-1,-2));
+            transcriptViewport.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+            TextView jumpEnd=text("↓",25,white);jumpEnd.setGravity(Gravity.CENTER);jumpEnd.setContentDescription("Hoppa till slutet");jumpEnd.setBackground(shape(Color.rgb(47,91,83),28));
+            FrameLayout.LayoutParams jumpParams=new FrameLayout.LayoutParams(dp(54),dp(54),Gravity.BOTTOM|Gravity.END);jumpParams.setMargins(0,0,dp(12),dp(12));transcriptViewport.addView(jumpEnd,jumpParams);
+            jumpEnd.setOnClickListener(v->scroll.post(()->scroll.smoothScrollTo(0,Math.max(0,cueList.getBottom()))));
+            root.addView(transcriptViewport,new LinearLayout.LayoutParams(-1,0,1));
             close.setOnClickListener(v->dialog.dismiss());
             copy.setOnClickListener(v->copyTranscript(cues));
             dialog.setContentView(root);dialog.show();
