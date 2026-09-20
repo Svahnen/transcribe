@@ -39,10 +39,8 @@ public class TranscriptionService extends Service {
     private boolean speakerLabelsUsed;
     private int speakerCount;
     private int speakerLabelRecycles;
-    private File srt;
     private File json;
     private String sessionStatus="active";
-    private Uri publicSrt;
     private Uri publicJson;
     private final ArrayList<JsonSegment> jsonSegments=new ArrayList<>();
     private int seq=0;
@@ -144,7 +142,7 @@ public class TranscriptionService extends Service {
         return fileMode?START_NOT_STICKY:START_STICKY;
     }
 
-    /** Human-readable but collision-proof session names for local SRT/JSON pairs. */
+    /** Human-readable but collision-proof session names for local JSON sessions. */
     private String newSessionName(String suffix){
         String stamp=new SimpleDateFormat("yyyyMMdd-HHmmss-SSS",Locale.US).format(new Date());
         String nonce=UUID.randomUUID().toString().substring(0,8);
@@ -187,9 +185,8 @@ public class TranscriptionService extends Service {
             }
             beginSessionClock();
             String sessionName=newSessionName("");
-            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            srt.getParentFile().mkdirs();
+            json.getParentFile().mkdirs();
             sessionStatus="active";
             jsonSegments.clear();
             speakerLabelsUsed=false;
@@ -198,7 +195,6 @@ public class TranscriptionService extends Service {
             speakerProcessedChunks=0;
             speakerInferenceMs=0;
             speakerMaxInferenceMs=0;
-            publicSrt=null;
             publicJson=null;
             lastSrtEnd=0;
             lastTranscriptKey="";
@@ -944,9 +940,8 @@ public class TranscriptionService extends Service {
             engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),false);
             beginSessionClock();
             String sessionName=newSessionName("-import");
-            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".srt");
             json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            srt.getParentFile().mkdirs(); sessionStatus="active"; jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
+            json.getParentFile().mkdirs(); sessionStatus="active"; jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
 
             extractor=new MediaExtractor();
             extractor.setDataSource(this,Uri.parse(inputFileUri),null);
@@ -1174,8 +1169,8 @@ public class TranscriptionService extends Service {
             svRec=new Recognizer(svModel,16000.0f);
             enRec=new Recognizer(enModel,16000.0f);
             beginSessionClock();
-            srt=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),newSessionName("")+".srt");
-            srt.getParentFile().mkdirs();
+            json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),newSessionName("")+".json");
+            json.getParentFile().mkdirs();
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
             activeRecorder=ar;
@@ -1255,7 +1250,7 @@ public class TranscriptionService extends Service {
             text=removeBoundaryOverlap(text);
             if(text.isEmpty()) return;
             // VAD pre-roll and a new speech start can overlap by a few ms.
-            // SRT consumers expect monotonic, non-overlapping cues.
+            // Keep the JSON segment timeline monotonic and non-overlapping.
             String key=text.toLowerCase(Locale.ROOT).replaceAll("[^a-zåäö0-9]+"," ").trim();
             if(key.length()>=12&&key.equals(lastTranscriptKey)&&start-lastTranscriptEnd<=4500) return;
             start=Math.max(0,Math.max(start,lastSrtEnd));
@@ -1265,11 +1260,6 @@ public class TranscriptionService extends Service {
             lastTranscriptText=text;
             seq++;
             String displayText=speaker==null?text:"Person "+(speaker+1)+": "+text;
-            String line=String.format(Locale.US,"%02d:%02d:%02d,%03d --> %02d:%02d:%02d,%03d\n%s\n\n",
-                start/3600000,(start/60000)%60,(start/1000)%60,start%1000,
-                end/3600000,(end/60000)%60,(end/1000)%60,end%1000,displayText);
-            try(FileOutputStream f=new FileOutputStream(srt,true)){ f.write(line.getBytes("UTF-8")); }
-            syncPublicFile(srt,"application/x-subrip",false);
             jsonSegments.add(new JsonSegment(start/10,end/10,text,speaker));
             recognizedWords+=wordCount(text);
             writeJson();
@@ -1453,9 +1443,9 @@ public class TranscriptionService extends Service {
      * never interrupt capture or lose a transcript.
      */
     private synchronized void syncPublicFile(File source,String mime,boolean isJson){
-        if(Build.VERSION.SDK_INT<29 || source==null || !source.exists()) return;
+        if(Build.VERSION.SDK_INT<29 || source==null || !source.exists() || !isJson) return;
         try{
-            Uri target=isJson?publicJson:publicSrt;
+            Uri target=publicJson;
             if(target==null){
                 ContentValues values=new ContentValues();
                 values.put(MediaStore.Files.FileColumns.DISPLAY_NAME,source.getName());
@@ -1465,7 +1455,7 @@ public class TranscriptionService extends Service {
                 target=getContentResolver().insert(
                     MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),values);
                 if(target==null) return;
-                if(isJson) publicJson=target; else publicSrt=target;
+                publicJson=target;
             }
             try(InputStream in=new FileInputStream(source);
                 OutputStream out=getContentResolver().openOutputStream(target,"wt")){
