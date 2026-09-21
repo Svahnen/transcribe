@@ -799,12 +799,12 @@ public class TranscriptionService extends Service {
         // a conservative orthography cleanup only: it does not invent words,
         // translate, or replace the raw acoustic result with an LLM guess.
         text=normalizeLocaleGlyphs(text);
-        // Whisper uses bracketed labels for non-speech. They are useful in a
-        // debugging log, but are noise in a user's transcript (especially for
-        // the imported loop's opening silence). Remove only standalone labels;
-        // do not remove an ordinary spoken word such as "motor".
-        text=text.replaceAll("(?i)\\[(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause|typing|tap|keyboard|key[_ ]press|breathing|coughing|door|beep|ringing|traffic)\\]","").trim();
-        if(text.matches("(?i)^[\\s\\[\\](),.!?;:{}-]*(?:blank[_ ]audio|footsteps|motor|music|noise|silence|inaudible|laughter|applause|typing|tap|keyboard|key[_ ]press|breathing|coughing|door|beep|ringing|traffic)[\\s\\[\\](),.!?;:{}-]*$")) return "";
+        // ASR backends sometimes emit non-speech annotations such as
+        // "[ Inaudible Remark ]", "(no audio)", or "[ MUSIC ]". The old
+        // filter only matched compact square-bracket labels and consequently
+        // leaked these annotations into JSON/SRT and the live preview.
+        text=stripNonSpeechMarkers(text);
+        if(text.isEmpty()) return "";
         // The multilingual model can emit non-speech glyphs for an isolated
         // weak/noisy file window. This app accepts Swedish and English only;
         // drop a cue that contains no Latin/Swedish letters before it reaches
@@ -831,6 +831,34 @@ public class TranscriptionService extends Service {
             }
         }
         return text;
+    }
+
+    /** Remove known ASR non-speech annotations without deleting normal spoken
+     * parenthetical phrases. Keep this list deliberately explicit: a generic
+     * parenthesis stripper would destroy useful transcript content. */
+    private String stripNonSpeechMarkers(String text){
+        if(text==null||text.isEmpty())return "";
+        String marker="(?iu)(?:[\\[\\(]\\s*(?:"
+            +"blank\\s+audio|no\\s+(?:audio|sound|speech|voice)(?:\\s+(?:detected|present))?|"
+            +"sound\\s+(?:not\\s+detected|not\\s+heard)|nothing\\s+heard|not\\s+audible|"
+            +"no\\s+audible\\s+(?:audio|speech)|"
+            +"inaudible(?:\\s+(?:remark|comment|speech|audio))?|"
+            +"unintelligible(?:\\s+(?:remark|comment|speech|audio))?|"
+            +"silence|noise|background\\s+noise|music|m[uú]sica|ambient|footsteps|laughter|"
+            +"laughs?|gasp(?:s)?|sigh(?:s)?|applause|clapping|typing|tap|keyboard|key[_ ]press|breathing|"
+            +"coughing|door|beep|ringing|traffic|motor|"
+            +"inget\\s+(?:ljud|tal|hörs|hörbart\\s+ljud)|inget\\s+ljud\\s+(?:hört|upptäckt)|"
+            +"ingen\\s+(?:hörbar\\s+)?(?:röst|tal)|"
+            +"tyst(?:nad)?|ohörbart|ohörbar(?:\\s+(?:kommentar|tal))?|ej\\s+hörbart|"
+            +"brus|bakgrundsbrus|musik|fotsteg|skratt|applåder|skrivljud|andning|"
+            +"hostning|dörr|pip|ringsignal"
+            +")\\s*[\\]\\)]|\\*\\s*(?:"
+            +"laughs?|laughter|gasp(?:s)?|sigh(?:s)?|breathing|coughing|"
+            +"skratt|skratt(?:ar)?|andning|hostning"
+            +")\\s*\\*)";
+        String cleaned=text.replaceAll(marker," ").replaceAll("\\s+"," ").trim();
+        if(cleaned.matches("(?s)^[\\s\\[\\]\\(\\){}.,!?;:'\"-]*$"))return "";
+        return cleaned;
     }
 
     private String normalizeLocaleGlyphs(String text){
