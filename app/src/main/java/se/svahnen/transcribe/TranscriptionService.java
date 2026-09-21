@@ -838,7 +838,7 @@ public class TranscriptionService extends Service {
      * parenthesis stripper would destroy useful transcript content. */
     private String stripNonSpeechMarkers(String text){
         if(text==null||text.isEmpty())return "";
-        String marker="(?iu)(?:[\\[\\(]\\s*(?:"
+        String markerBody="(?:"
             +"blank\\s+audio|no\\s+(?:audio|sound|speech|voice)(?:\\s+(?:detected|present))?|"
             +"sound\\s+(?:not\\s+detected|not\\s+heard)|nothing\\s+heard|not\\s+audible|"
             +"no\\s+audible\\s+(?:audio|speech)|"
@@ -851,12 +851,22 @@ public class TranscriptionService extends Service {
             +"ingen\\s+(?:hörbar\\s+)?(?:röst|tal)|"
             +"tyst(?:nad)?|ohörbart|ohörbar(?:\\s+(?:kommentar|tal))?|ej\\s+hörbart|"
             +"brus|bakgrundsbrus|musik|fotsteg|skratt|applåder|skrivljud|andning|"
-            +"hostning|dörr|pip|ringsignal"
-            +")\\s*[\\]\\)]|\\*\\s*(?:"
+            +"hostning|dörr|pip|ringsignal|"
+            +"tyst\\s+(?:under|i)\\s+(?:denna|den\\s+här)\\s+inspelning(?:en)?"
+            +")";
+        String marker="(?iu)(?:[\\[\\(]\\s*[.\\-_*~#]*\\s*"+markerBody
+            +"\\s*[.\\-_*~#]*\\s*[\\]\\)]|\\*\\s*(?:"
             +"laughs?|laughter|gasp(?:s)?|sigh(?:s)?|breathing|coughing|"
             +"skratt|skratt(?:ar)?|andning|hostning"
             +")\\s*\\*)";
         String cleaned=text.replaceAll(marker," ").replaceAll("\\s+"," ").trim();
+        // Some decoders emit a truncated annotation such as
+        // "(... tyst under denna inspelning..." without the closing ')'.
+        // Only treat it as a marker when the entire cue consists of this
+        // explicit non-speech phrase.
+        String standalone="(?iu)^\\s*[\\[\\(]?\\s*[.\\-_*~#]*\\s*"+markerBody
+            +"\\s*[.\\-_*~#]*\\s*[\\]\\)]?\\s*$";
+        if(text.matches(standalone))return "";
         if(cleaned.matches("(?s)^[\\s\\[\\]\\(\\){}.,!?;:'\"-]*$"))return "";
         return cleaned;
     }
@@ -1470,7 +1480,10 @@ public class TranscriptionService extends Service {
     private synchronized void writeJson() throws IOException{
         if(json==null) return;
         StringBuilder out=new StringBuilder(256+jsonSegments.size()*96);
-        out.append("{\n  \"status\": \"").append(sessionStatus)
+        out.append("{\n  \"app_version\": \"").append(jsonEscape(BuildConfig.VERSION_NAME))
+            .append("\",\n  \"app_version_code\": ").append(BuildConfig.VERSION_CODE)
+            .append(",\n  \"model_mode\": \"").append(jsonEscape(modelMode))
+            .append("\",\n  \"status\": \"").append(sessionStatus)
             .append("\",\n  \"started_at_local\": \"").append(jsonEscape(sessionStartedAtLocal))
             .append("\",\n  \"started_at_epoch_ms\": ").append(sessionStart)
             .append(",\n  \"started_at_timezone\": \"").append(jsonEscape(sessionStartedAtTimezone))
