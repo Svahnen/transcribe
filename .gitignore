@@ -7,5 +7,6 @@ local.properties
 models/
 *.apk
 *.aab
+debug.keystore
 *.iml
 .idea/

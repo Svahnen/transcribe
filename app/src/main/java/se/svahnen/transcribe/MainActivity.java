@@ -47,6 +47,14 @@ public class MainActivity extends AppCompatActivity {
 
     @Override public void onCreate(Bundle b){
         super.onCreate(b); getWindow().setStatusBarColor(bg); getWindow().setNavigationBarColor(bg);
+        SharedPreferences sp=getSharedPreferences("settings",MODE_PRIVATE);
+        // Speaker-ID was useful for experiments but was too unstable and
+        // expensive for the overnight baseline. Preserve the toggle for
+        // future A/B tests while making the first 0.10.52 run explicitly off.
+        if(!sp.getBoolean("speaker_toggle_reviewed_0_10_52",false)){
+            sp.edit().putBoolean("speaker_diarization",false)
+                .putBoolean("speaker_toggle_reviewed_0_10_52",true).apply();
+        }
         buildUi();
         updates=new BroadcastReceiver(){ public void onReceive(Context c,Intent i){
             String t=i.getStringExtra("type"), x=i.getStringExtra("text");

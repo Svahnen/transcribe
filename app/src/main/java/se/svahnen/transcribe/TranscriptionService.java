@@ -50,6 +50,7 @@ public class TranscriptionService extends Service {
     private String lastTranscriptText="";
     private long lastTranscriptEnd=0;
     private long sessionStart;
+    private long nextSessionMidnightEpochMs;
     private String sessionCompletionReason="";
     private volatile boolean inferenceBusy;
     // Absolute wall-clock metadata for consumers that need to map the
@@ -90,6 +91,31 @@ public class TranscriptionService extends Service {
         Date started=new Date(sessionStart);
         sessionStartedAtLocal=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX",Locale.US).format(started);
         sessionStartedAtTimezone=TimeZone.getDefault().getID();
+        Calendar nextMidnight=Calendar.getInstance();
+        nextMidnight.setTimeInMillis(sessionStart);
+        nextMidnight.add(Calendar.DAY_OF_YEAR,1);
+        nextMidnight.set(Calendar.HOUR_OF_DAY,0);
+        nextMidnight.set(Calendar.MINUTE,0);
+        nextMidnight.set(Calendar.SECOND,0);
+        nextMidnight.set(Calendar.MILLISECOND,0);
+        nextSessionMidnightEpochMs=nextMidnight.getTimeInMillis();
+    }
+
+    private String installedVersionName(){
+        try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+        catch(Exception ignored){return "unknown";}
+    }
+
+    private long installedVersionCode(){
+        try{
+            android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
+            return info.getLongVersionCode();
+        }catch(Exception ignored){return -1;}
+    }
+
+    private boolean sessionBoundaryReached(){
+        return sessionStart>0 && (System.currentTimeMillis()-sessionStart>=MAX_SESSION_MS
+            || (nextSessionMidnightEpochMs>0&&System.currentTimeMillis()>=nextSessionMidnightEpochMs));
     }
 
     @Override public void onCreate(){
@@ -393,7 +419,7 @@ public class TranscriptionService extends Service {
                 // into many tiny files without making silence start a chunk.
                 double continueThreshold=Math.max(13.0,noiseRms*1.03+4.0);
                 long now=System.currentTimeMillis()-sessionStart;
-                if(now>=MAX_SESSION_MS&&!speechSeen&&active.isEmpty()&&queue.isEmpty()&&!inferenceBusy){
+                if(sessionBoundaryReached()&&!speechSeen&&active.isEmpty()&&queue.isEmpty()&&!inferenceBusy){
                     rotateWhisperJsonSession();
                     now=System.currentTimeMillis()-sessionStart;
                 }
@@ -1298,7 +1324,8 @@ public class TranscriptionService extends Service {
     private synchronized void rotateWhisperJsonSession(){
         if(json==null)return;
         sessionStatus="completed";
-        sessionCompletionReason="max_duration_24h";
+        sessionCompletionReason=(nextSessionMidnightEpochMs>0&&System.currentTimeMillis()>=nextSessionMidnightEpochMs)
+            ?"midnight_local":"max_duration_24h";
         try{writeJson();}catch(Exception e){Log.w("TranscribeSession","could not finalize 24h session",e);}
         if(speakerLabeler!=null){speakerLabeler.release();speakerLabeler=null;}
         if(speakerDiarizationEnabled){
@@ -1344,7 +1371,7 @@ public class TranscriptionService extends Service {
                 // Keep it, but rebase it into the new JSON session.
                 start=0;
                 end=segmentDuration;
-            }else if(sessionStart>0&&System.currentTimeMillis()-sessionStart>=MAX_SESSION_MS){
+            }else if(sessionBoundaryReached()){
                 rotateWhisperJsonSession();
                 start=0;
                 end=segmentDuration;
@@ -1480,8 +1507,8 @@ public class TranscriptionService extends Service {
     private synchronized void writeJson() throws IOException{
         if(json==null) return;
         StringBuilder out=new StringBuilder(256+jsonSegments.size()*96);
-        out.append("{\n  \"app_version\": \"").append(jsonEscape(BuildConfig.VERSION_NAME))
-            .append("\",\n  \"app_version_code\": ").append(BuildConfig.VERSION_CODE)
+        out.append("{\n  \"app_version\": \"").append(jsonEscape(installedVersionName()))
+            .append("\",\n  \"app_version_code\": ").append(installedVersionCode())
             .append(",\n  \"model_mode\": \"").append(jsonEscape(modelMode))
             .append("\",\n  \"status\": \"").append(sessionStatus)
             .append("\",\n  \"started_at_local\": \"").append(jsonEscape(sessionStartedAtLocal))

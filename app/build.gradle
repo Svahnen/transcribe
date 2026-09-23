@@ -1,7 +1,18 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 
 android { namespace 'se.svahnen.transcribe'; compileSdk 35
-    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 144; versionName '0.10.51' }
+    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 145; versionName '0.10.52' }
+    signingConfigs {
+        debug {
+            // Use the existing local debug key without touching the locked
+            // Windows .android directory; the key itself is copied locally
+            // for this build and ignored by git.
+            storeFile file('../debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
