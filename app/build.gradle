@@ -1,7 +1,7 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 
 android { namespace 'se.svahnen.transcribe'; compileSdk 35
-    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 145; versionName '0.10.52' }
+    defaultConfig { applicationId 'se.svahnen.transcribe'; minSdk 31; targetSdk 35; versionCode 146; versionName '0.10.53' }
     signingConfigs {
         debug {
             // Use the existing local debug key without touching the locked

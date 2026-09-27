@@ -29,8 +29,8 @@ import java.util.*;
 
 public class MainActivity extends AppCompatActivity {
     private static final int PICK_AUDIO=43;
-    private static final int MAX_VISIBLE_CUES=800;
-    private static final int MAX_HISTORY_SESSIONS=500;
+    private static final int MAX_VISIBLE_CUES=300;
+    private static final int MAX_HISTORY_SESSIONS=100;
     private Spinner modelMode;
     private TextView status, live, pageTitle, sessionHint;
     private Button captureToggle;
@@ -42,6 +42,12 @@ public class MainActivity extends AppCompatActivity {
     private TextView historyResultCount;
     private BroadcastReceiver updates;
     private TextToSpeech tts;
+    private final Handler historyHandler=new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService historyExecutor=
+        java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ConcurrentHashMap<String,HistoryCacheEntry>
+        historyMetaCache=new java.util.concurrent.ConcurrentHashMap<>();
+    private int historyRefreshGeneration;
     private final int bg=Color.rgb(12,15,20), panel=Color.rgb(24,29,37), panel2=Color.rgb(31,38,48);
     private final int white=Color.rgb(239,243,247), muted=Color.rgb(151,163,178), accent=Color.rgb(93,190,164);
 
@@ -59,7 +65,7 @@ public class MainActivity extends AppCompatActivity {
         updates=new BroadcastReceiver(){ public void onReceive(Context c,Intent i){
             String t=i.getStringExtra("type"), x=i.getStringExtra("text");
             if("PARTIAL".equals(t) && captureRunning){ status.setText(x==null||x.isEmpty()?"Pausar — väntar på tal":x); }
-            else if("FINAL".equals(t)){ if(x!=null&&!x.isEmpty()) live.setText(x); if(captureRunning) status.setText("Aktiv • sparad lokalt"); refreshHistory(); }
+            else if("FINAL".equals(t)){ if(x!=null&&!x.isEmpty()) live.setText(x); if(captureRunning) status.setText("Aktiv • sparad lokalt"); }
             else if("STATUS".equals(t) && (x!=null&&(x.startsWith("Fil klar")||x.startsWith("Filfel")))){
                 setCaptureUi(false);sessionHint.setText("Ingen aktiv session • ljud sparas inte");status.setText(x);refreshHistory();
             }
@@ -290,6 +296,27 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshHistory(){
         if(historyList==null)return;
+        final int generation=++historyRefreshGeneration;
+        historyExecutor.execute(()->{
+            File d=getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+            File[] all=d==null?null:d.listFiles((x,n)->n.endsWith(".json")||n.endsWith(".srt"));
+            if(all!=null){
+                HashSet<String> seen=new HashSet<>();
+                for(File candidate:all){
+                    String base=baseName(candidate);
+                    if(!seen.add(base))continue;
+                    File json=new File(candidate.getParentFile(),base+".json");
+                    readCachedHistoryMeta(json.isFile()?json:candidate);
+                }
+            }
+            historyHandler.post(()->{
+                if(generation==historyRefreshGeneration)renderHistory();
+            });
+        });
+    }
+
+    private void renderHistory(){
+        if(historyList==null)return;
         historyList.removeAllViews();
         File d=getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
         File[] all=d==null?null:d.listFiles((x,n)->n.endsWith(".json")||n.endsWith(".srt"));
@@ -319,14 +346,14 @@ public class MainActivity extends AppCompatActivity {
         if(liveService){
             for(File candidate:fs){
                 if(!candidate.getName().endsWith(".json"))continue;
-                HistoryMeta candidateMeta=readHistoryMeta(candidate);
+                HistoryMeta candidateMeta=readCachedHistoryMeta(candidate);
                 if(candidateMeta.live){liveSession=candidate;break;}
             }
         }
         int matching=0;
         int shown=0;
         for(File f:fs){
-            HistoryMeta h=readHistoryMeta(f);
+            HistoryMeta h=readCachedHistoryMeta(f);
             h.live=h.live&&liveSession!=null&&f.equals(liveSession);
             if(!matchesHistory(h,f,query))continue;
             matching++;
@@ -429,6 +456,32 @@ public class MainActivity extends AppCompatActivity {
         int wordCount=0; boolean qualityGood=true,live; String qualityLabel="✓ stabil";
     }
 
+    private static class HistoryCacheEntry{
+        long modified,length;
+        HistoryMeta meta;
+        HistoryCacheEntry(long m,long l,HistoryMeta h){modified=m;length=l;meta=h;}
+    }
+
+    private HistoryMeta copyHistoryMeta(HistoryMeta source){
+        HistoryMeta h=new HistoryMeta();
+        h.dateLabel=source.dateLabel; h.timeLabel=source.timeLabel;
+        h.durationLabel=source.durationLabel; h.preview=source.preview;
+        h.wordCount=source.wordCount; h.qualityGood=source.qualityGood;
+        h.live=source.live; h.qualityLabel=source.qualityLabel;
+        return h;
+    }
+
+    private HistoryMeta readCachedHistoryMeta(File session){
+        if(session==null)return new HistoryMeta();
+        String key=session.getAbsolutePath();
+        long modified=session.lastModified(), length=session.length();
+        HistoryCacheEntry cached=historyMetaCache.get(key);
+        if(cached!=null&&cached.modified==modified&&cached.length==length)
+            return copyHistoryMeta(cached.meta);
+        HistoryMeta parsed=readHistoryMeta(session);
+        historyMetaCache.put(key,new HistoryCacheEntry(modified,length,parsed));
+        return copyHistoryMeta(parsed);
+    }
     private HistoryMeta readHistoryMeta(File session){
         HistoryMeta h=new HistoryMeta();
         String body=readUtf8(session);
@@ -645,6 +698,6 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this,"Transkript kopierat",Toast.LENGTH_SHORT).show();
     }
 
-    @Override protected void onDestroy(){if(updates!=null)unregisterReceiver(updates);if(tts!=null)tts.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){if(updates!=null)unregisterReceiver(updates);if(tts!=null)tts.shutdown();historyExecutor.shutdownNow();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==42&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)startCapture();}
 }
