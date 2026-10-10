@@ -10,3 +10,6 @@ models/
 debug.keystore
 *.iml
 .idea/
+
+# Downloaded build dependencies
+app/libs/*.aar

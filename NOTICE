@@ -1,0 +1,13 @@
+Transcribe
+Copyright 2026 Jonny Svahn (Svahnen)
+https://github.com/Svahnen/transcribe
+
+This product includes software developed by third parties:
+
+- whisper.cpp (https://github.com/ggml-org/whisper.cpp)
+  Copyright (c) 2023-2026 The ggml authors. MIT License.
+  The code in whisperlib/ is adapted from its Android example.
+
+- sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx). Apache License 2.0.
+
+- Vosk (https://github.com/alphacep/vosk-api). Apache License 2.0.
