@@ -120,6 +120,8 @@ public class TranscriptionService extends Service {
 
     @Override public void onCreate(){
         super.onCreate();
+        active=this;
+        new Thread(()->{try{SessionStore.migrate(this);}catch(Throwable t){Log.w("TranscribeStore","migrate",t);}},"session-migrate").start();
         powerManager=(PowerManager)getSystemService(POWER_SERVICE);
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CH,"Transkribering",NotificationManager.IMPORTANCE_LOW));
@@ -214,8 +216,7 @@ public class TranscriptionService extends Service {
             }
             beginSessionClock();
             String sessionName=newSessionName("");
-            json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            json.getParentFile().mkdirs();
+            json=SessionStore.virtual(sessionName+".json");publicJson=null;
             sessionStatus="active";
             sessionCompletionReason="";
             jsonSegments.clear();
@@ -1016,8 +1017,8 @@ public class TranscriptionService extends Service {
             engine=WhisperEngine.Companion.open(this,modelFile.getAbsolutePath(),false);
             beginSessionClock();
             String sessionName=newSessionName("-import");
-            json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-            json.getParentFile().mkdirs(); sessionStatus="active"; sessionCompletionReason=""; jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
+            json=SessionStore.virtual(sessionName+".json");publicJson=null;
+            sessionStatus="active"; sessionCompletionReason=""; jsonSegments.clear(); lastSrtEnd=0; lastTranscriptKey=""; lastTranscriptText=""; lastTranscriptEnd=0; resetQualityCounters();
             try{writeJson();}catch(Exception ignored){}
 
             extractor=new MediaExtractor();
@@ -1246,8 +1247,7 @@ public class TranscriptionService extends Service {
             svRec=new Recognizer(svModel,16000.0f);
             enRec=new Recognizer(enModel,16000.0f);
             beginSessionClock();
-            json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),newSessionName("")+".json");
-            json.getParentFile().mkdirs();
+            json=SessionStore.virtual(newSessionName("")+".json");publicJson=null;
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             ar=createRecorder(Math.max(64000,min*2));
             activeRecorder=ar;
@@ -1337,8 +1337,7 @@ public class TranscriptionService extends Service {
         }
         beginSessionClock();
         String sessionName=newSessionName("");
-        json=new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),sessionName+".json");
-        json.getParentFile().mkdirs();
+        json=SessionStore.virtual(sessionName+".json");publicJson=null;
         sessionStatus="active";
         sessionCompletionReason="";
         jsonSegments.clear();
@@ -1503,6 +1502,32 @@ public class TranscriptionService extends Service {
         void release(){manager.release();extractor.release();}
     }
 
+    /** Running service instance, so the history UI can edit the live session in memory. */
+    private static volatile TranscriptionService active;
+
+    /** Edit/delete segments of {@code f} if it is the session being written right now.
+     * The service rewrites the whole file from jsonSegments on every append, so a
+     * file-level edit would be overwritten; instead the edit is applied to the
+     * in-memory list under the service lock and persisted by writeJson().
+     * Returns -1 if f is not the live session (caller edits the file itself),
+     * -2 on write failure, else the number of segments changed. newText[i]==null deletes. */
+    static int editLive(File f,long[] start,long[] stop,String[] oldText,String[] newText){
+        TranscriptionService s=active;
+        return s==null?-1:s.editSegments(f,start,stop,oldText,newText);
+    }
+    private synchronized int editSegments(File f,long[] start,long[] stop,String[] oldText,String[] newText){
+        if(json==null||f==null||!json.getAbsolutePath().equals(f.getAbsolutePath())) return -1;
+        int n=0;
+        for(int k=0;k<start.length;k++) for(int i=0;i<jsonSegments.size();i++){
+            JsonSegment s=jsonSegments.get(i);
+            if(s.startCs!=start[k]||s.stopCs!=stop[k]||!s.text.equals(oldText[k])) continue;
+            if(newText[k]==null) jsonSegments.remove(i); else jsonSegments.set(i,new JsonSegment(s.startCs,s.stopCs,newText[k],s.speaker));
+            n++; break;
+        }
+        if(n>0) try{ writeJson(); }catch(IOException e){ return -2; }
+        return n;
+    }
+
     /** Vibe-compatible JSON: start/stop are centiseconds, speaker is optional. */
     private synchronized void writeJson() throws IOException{
         if(json==null) return;
@@ -1551,52 +1576,7 @@ public class TranscriptionService extends Service {
             out.append("}");
         }
         out.append("\n  ]\n}\n");
-        File temp=new File(json.getParentFile(),json.getName()+".tmp");
-        try(FileOutputStream f=new FileOutputStream(temp)){
-            f.write(out.toString().getBytes("UTF-8"));
-            f.flush();
-            f.getFD().sync();
-        }
-        try{
-            java.nio.file.Files.move(temp.toPath(),json.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-        }catch(Exception atomicFailure){
-            if(!temp.renameTo(json)){
-                if(json.exists()&&!json.delete())throw new IOException("Kunde inte ersätta JSON");
-                if(!temp.renameTo(json))throw new IOException("Kunde inte ersätta JSON",atomicFailure);
-            }
-        }
-        syncPublicFile(json,"application/json",true);
-    }
-
-    /**
-     * Mirror the small text files into shared Documents/Transcribe. The private
-     * copy remains the source of truth so a failed MTP/MediaStore write can
-     * never interrupt capture or lose a transcript.
-     */
-    private synchronized void syncPublicFile(File source,String mime,boolean isJson){
-        if(Build.VERSION.SDK_INT<29 || source==null || !source.exists() || !isJson) return;
-        try{
-            Uri target=publicJson;
-            if(target==null){
-                ContentValues values=new ContentValues();
-                values.put(MediaStore.Files.FileColumns.DISPLAY_NAME,source.getName());
-                values.put(MediaStore.Files.FileColumns.MIME_TYPE,mime);
-                values.put(MediaStore.Files.FileColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOCUMENTS+"/Transcribe");
-                target=getContentResolver().insert(
-                    MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),values);
-                if(target==null) return;
-                publicJson=target;
-            }
-            try(InputStream in=new FileInputStream(source);
-                OutputStream out=getContentResolver().openOutputStream(target,"wt")){
-                if(out==null) return;
-                byte[] buffer=new byte[4096]; int n;
-                while((n=in.read(buffer))!=-1) out.write(buffer,0,n);
-            }
-        }catch(Exception e){
-            Log.w("TranscribeFiles","Public copy unavailable: "+e.getMessage());
-        }
+        publicJson=SessionStore.writeFull(this,json.getName(),publicJson,out.toString().getBytes("UTF-8"));
     }
 
     private String jsonEscape(String value){
@@ -1632,6 +1612,7 @@ public class TranscriptionService extends Service {
     }
 
     @Override public void onDestroy(){
+        if(active==this) active=null;
         running=false;
         getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("capture_running",false).apply();
         AudioRecord recorder=activeRecorder;
