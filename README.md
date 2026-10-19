@@ -34,12 +34,38 @@ laws, so respect the people around you.
   for higher-quality or imported audio files, plus Omnilingual and Vosk fallbacks
 - Thermal governor that backs off before the phone overheats
 - Sessions rotate at midnight and are saved as timestamped `.srt` and `.json` in
-  `Android/data/se.svahnen.transcribe/files/Documents/`, so they are easy to feed
+  `Documents/Transcribe` (single copy via MediaStore), so they are easy to feed
   to other tools
-- Searchable history, plus import of existing audio files
+- History: a lazy, scalable list; opening a session scrolls to its first line;
+  all stamps are shown in local time; lines can be edited, deleted or
+  multi-selected; import of existing audio files
+- Search (see below)
 - Experimental anonymous speaker labels (Person 1–10), off by default
 
 The interface is currently in Swedish.
+
+## Search
+
+- **History list:** the query filters and ranks sessions. Scores: exact date
+  1000, month/weekday prefix 600, partial date 400 (so "19" matches the 19th),
+  whole-word text match 500 + 5 per hit, substring text match 100 + 1 per hit,
+  clock time 300 (exact) / 150 (partial). A bare number such as "14" is tried as
+  text first, then as an hour.
+- **Inside a session:** search by text or by clock time, step with prev/next, and
+  tap a result to jump to the match.
+- Editing or deleting lines of the session that is currently recording goes
+  through `TranscriptionService.editLive`, so the running service and the files
+  stay consistent.
+
+## Storage
+
+Sessions are stored once, via MediaStore in `Documents/Transcribe`. On first
+start after the update, existing files in the app directory are migrated
+one time. Writes are crash-safe: data goes to a staged file first and is then
+moved into place.
+
+**Always update with `adb install -r`. Never uninstall first:** the app would
+lose MediaStore ownership of its files in `Documents/Transcribe`.
 
 ## Building
 
@@ -55,7 +81,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 The first build downloads the official
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 1.13.4 AAR into `app/libs/`
-and verifies its checksum. whisper.cpp is pinned as a git submodule in `third_party/`.
+and verifies its checksum. A JDK 17 or 21 is required (newer JDKs fail); point
+`JAVA_HOME` at it, e.g. `export JAVA_HOME=/usr/lib/jvm/java-21-openjdk`. whisper.cpp is pinned as a git submodule in `third_party/`.
 
 ## Models
 
@@ -97,6 +124,15 @@ gives better quality for imported files, and `ggml-tiny-q5_1.bin` is the fastest
 This is a personal project that I use every day on a OnePlus 7T Pro. It works
 well for me but is not polished for general use yet. In particular, models have
 to be installed by hand.
+
+## Changelog
+
+- 0.10.56 (149): search in history list and inside sessions (ranked, date and
+  clock-time aware, prev/next, jump to match).
+- 0.10.55 (148): single-copy storage via MediaStore with one-time migration and
+  crash-safe staged writes.
+- 0.10.54 (147): history overhaul: lazy list, local-time stamps, scroll to first
+  line, per-line edit/delete/multi-select.
 
 ## License
 
