@@ -887,13 +887,34 @@ public class TranscriptionService extends Service {
             +"skratt|skratt(?:ar)?|andning|hostning"
             +")\\s*\\*)";
         String cleaned=text.replaceAll(marker," ").replaceAll("\\s+"," ").trim();
+        // Truncated "(... tyst under denna insp" family (no closing bracket,
+        // cut mid-word). Needs the explicit "tyst under denna" lead, so normal
+        // speech such as "var tyst en stund" is never touched. Only the
+        // annotation is removed; any real speech after it survives.
+        String truncated="(?iu)(?:[\\[\\(]\\s*[.\\u2026\\-_*~#]*\\s*)?tyst\\s+(?:under|i)\\s+(?:denna|den\\s+h\\u00e4r)\\s*(?:in\\p{L}{0,12})?\\s*[.\\u2026\\-_*~#]*\\s*[\\]\\)]?";
+        cleaned=cleaned.replaceAll(truncated," ").replaceAll("\\s+"," ").trim();
+        // A cue that is only a bracket/ellipsis-led prefix of a known
+        // non-speech phrase ("(... tyst", "(\u2026 tystn") is dropped.
+        String lead=text.trim();
+        if(lead.matches("(?s)^[\\[\\(\\u2026.].*")){
+            String core=lead.replaceAll("(?iu)^[\\s\\[\\(.\\u2026\\-_*~#]+","")
+                .replaceAll("(?iu)[\\s\\]\\).\\u2026\\-_*~#]+$","").toLowerCase(Locale.ROOT);
+            if(core.length()>=4){
+                String[] phrases={"tyst under denna inspelning","tyst under denna inspelningen","tyst i denna inspelning",
+                    "tystnad","inget ljud","inget tal","ingen r\u00f6st","ohörbart","applåder","skratt","musik",
+                    "blank audio","no audio","no sound","silence","music","inaudible"};
+                for(String ph:phrases) if(ph.startsWith(core)) return "";
+            }
+        }
         // Some decoders emit a truncated annotation such as
         // "(... tyst under denna inspelning..." without the closing ')'.
         // Only treat it as a marker when the entire cue consists of this
         // explicit non-speech phrase.
         String standalone="(?iu)^\\s*[\\[\\(]?\\s*[.\\-_*~#]*\\s*"+markerBody
             +"\\s*[.\\-_*~#]*\\s*[\\]\\)]?\\s*$";
-        if(text.matches(standalone))return "";
+        // A bare spoken "Tyst."/"Tystnad" is real speech; only bracketed forms are annotations.
+        boolean bareTyst=text.trim().matches("(?iu)^tyst(?:nad)?\\s*[.!?]*$");
+        if(!bareTyst&&text.matches(standalone))return "";
         if(cleaned.matches("(?s)^[\\s\\[\\]\\(\\){}.,!?;:'\"-]*$"))return "";
         return cleaned;
     }
@@ -1283,7 +1304,7 @@ public class TranscriptionService extends Service {
                     speechSeen=false;
                     broadcast("PARTIAL","");
                 } else if(System.currentTimeMillis()-lastUi>180){
-                    String text=speechSeen?choose(svRec.getPartialResult(),enRec.getPartialResult(),"partial"):"";
+                    String text=speechSeen?stripNonSpeechMarkers(choose(svRec.getPartialResult(),enRec.getPartialResult(),"partial")):"";
                     broadcast("PARTIAL",text);
                     lastUi=System.currentTimeMillis();
                 }
@@ -1362,6 +1383,7 @@ public class TranscriptionService extends Service {
     private synchronized void appendAt(String text,long start,long end,Integer speaker){ appendAt(text,start,end,speaker,sessionStart); }
     private synchronized void appendAt(String text,long start,long end,Integer speaker,long sourceSessionStart){
         try{
+            text=stripNonSpeechMarkers(text);
             text=removeBoundaryOverlap(text);
             if(text.isEmpty()) return;
             long segmentDuration=Math.max(1,end-start);

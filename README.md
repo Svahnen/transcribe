@@ -127,6 +127,9 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.57 (150): filter truncated "(... tyst under denna insp" hallucination cues
+  (prefix-tolerant, bracket-led only; applied centrally in appendAt and live text). Whisper: suppress_nst + explicit
+  no_speech_thold; Kroko: annotation confidences logged (KrokoAnnotation).
 - 0.10.56 (149): search in history list and inside sessions (ranked, date and
   clock-time aware, prev/next, jump to match).
 - 0.10.55 (148): single-copy storage via MediaStore with one-time migration and

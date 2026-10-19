@@ -66,7 +66,19 @@ class KrokoEngine private constructor(
             stream.acceptWaveform(FloatArray((0.66f * 16_000).toInt()), 16_000)
             stream.inputFinished()
             while (recognizer.isReady(stream)) recognizer.decode(stream)
-            recognizer.getResult(stream).text.trim().replace(Regex("\\s+"), " ")
+            val result = recognizer.getResult(stream)
+            val text = result.text.trim().replace(Regex("\\s+"), " ")
+            // Subtitle-trained zipformer sometimes emits annotations such as
+            // "(... tyst under denna inspelning...)" for noise. Recall comes
+            // first: the text is NOT dropped here (real speech may follow the
+            // annotation); TranscriptionService strips only the annotation.
+            // Log the token confidences so thresholds can be tuned from data.
+            if (Regex("^[\\[(\\u2026]|^\\.\\.\\.").containsMatchIn(text)) {
+                val p = result.ysProbs
+                android.util.Log.i("KrokoAnnotation", "meanLogProb=" +
+                    (if (p.isEmpty()) "n/a" else "%.2f".format(p.average())) + " tokens=" + p.size)
+            }
+            text
         } finally {
             stream.release()
         }

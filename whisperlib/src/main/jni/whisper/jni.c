@@ -239,6 +239,12 @@ Java_com_whispercpp_whisper_WhisperLib_00024Companion_fullTranscribe(
     // hallucinated phrase from one window into the next one, especially when
     // Swedish and English alternate.
     params.no_context = true;
+    // Root-cause hardening for subtitle-style hallucinations such as
+    // "(... tyst under denna inspelning...)" on noise/silence: forbid the
+    // non-speech annotation tokens ("[", "(", music notes, ...) and make the
+    // no-speech rejection threshold explicit.
+    params.suppress_nst = true;
+    params.no_speech_thold = 0.6f;
     params.single_segment = false;
     if (fast_mode) {
         params.no_timestamps = true;
