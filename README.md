@@ -127,6 +127,12 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.61 (154): back to the 0.10.58 chunking (1.8 s hangover, 12 s limit).
+  The pause cutting in 0.10.59/0.10.60 did not hold up live: offline it gave
+  5-7 s chunks at every volume, but on the phone it over-cut (median 3.3-4 s,
+  cuts inside phrases) and scored worse than fixed chunks at the volumes
+  tested. Pause cutting needs to work at every volume before it comes back.
+  The 0.10.58 language choice is kept.
 - 0.10.60 (153): the pause level is now relative, so pause cutting works at
   every volume. It is 3 % of the recent speech peak (-30 dB) and never below
   2.5x the noise floor. 0.10.59 capped it at 2.5x the floor, which only fitted
