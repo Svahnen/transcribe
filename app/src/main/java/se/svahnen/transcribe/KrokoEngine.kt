@@ -16,49 +16,37 @@ class KrokoEngine private constructor(
     private val sv: OnlineRecognizer,
     private val en: OnlineRecognizer,
 ) : TranscriptEngine {
-    private var lastLanguage = "sv"
-    private var englishEvidenceStreak = 0
-    private var swedishEvidenceStreak = 0
-
     override fun transcribeDetailed(wav: File, language: String): WhisperDecoded {
         val audio = readPcm16Wav(wav)
-        val svText = decode(sv, audio)
-        val enText = decode(en, audio)
-        val svScore = languageScore(svText, "sv")
-        val enScore = languageScore(enText, "en")
-        // Start in Swedish (the user's primary language) and require a clear,
-        // multi-word English signal before switching. This prevents words such
-        // as "a", "to" and "there" in a poor English hypothesis from stealing
-        // an otherwise good Swedish segment. Switching back is equally
-        // hysteretic, so mixed meetings do not flap on every short chunk.
-        if (lastLanguage == "sv") {
-            swedishEvidenceStreak = 0
-            if (enScore >= 4 && enScore >= svScore + 3) englishEvidenceStreak++
-            else englishEvidenceStreak = 0
-            if (englishEvidenceStreak >= 2) {
-                lastLanguage = "en"
-                englishEvidenceStreak = 0
-            }
-        } else {
-            englishEvidenceStreak = 0
-            if (svScore >= 4 && svScore >= enScore + 3) swedishEvidenceStreak++
-            else swedishEvidenceStreak = 0
-            if (swedishEvidenceStreak >= 2) {
-                lastLanguage = "sv"
-                swedishEvidenceStreak = 0
-            }
-        }
-        val chosen = if (lastLanguage == "en") enText else svText
+        val svHyp = decode(sv, audio)
+        val enHyp = decode(en, audio)
+        val svText = svHyp.text
+        val enText = enHyp.text
+        // Stateless per-chunk choice, Swedish by default. The Swedish model is
+        // nearly bilingual (about 13% WER on English) while the English model
+        // is useless on Swedish, so English text is used only when the English
+        // model is about as confident as the Swedish one: on real Swedish its
+        // mean token log-prob is 0.5-1.4 below the Swedish model, on English
+        // within about 0.15. A sticky switch could not recover after TV
+        // English, so there is deliberately no state between chunks.
+        val svMarkers = languageScore(svText, "sv")
+        val enMarkers = languageScore(enText, "en")
+        val useEnglish = enText.isNotBlank() &&
+            !(svMarkers >= 3 && svMarkers > enMarkers) &&
+            enHyp.meanLogProb - svHyp.meanLogProb >= ENGLISH_MARGIN
+        val chosen = if (useEnglish) enText else svText
         if (chosen.isBlank()) return WhisperDecoded("", emptyList(), "")
         val durationMs = audio.size * 1000L / 16_000L
         return WhisperDecoded(
             chosen.trim(),
             listOf(WhisperSegmentText(0L, durationMs, chosen.trim(), 0f)),
-            if (chosen == enText) "en" else "sv"
+            if (useEnglish) "en" else "sv"
         )
     }
 
-    private fun decode(recognizer: OnlineRecognizer, audio: FloatArray): String {
+    private class Hypothesis(val text: String, val meanLogProb: Float)
+
+    private fun decode(recognizer: OnlineRecognizer, audio: FloatArray): Hypothesis {
         val stream = recognizer.createStream()
         return try {
             stream.acceptWaveform(audio, 16_000)
@@ -78,7 +66,8 @@ class KrokoEngine private constructor(
                 android.util.Log.i("KrokoAnnotation", "meanLogProb=" +
                     (if (p.isEmpty()) "n/a" else "%.2f".format(p.average())) + " tokens=" + p.size)
             }
-            text
+            val p = result.ysProbs
+            Hypothesis(text, if (p.isEmpty()) -9f else p.average().toFloat())
         } finally {
             stream.release()
         }
@@ -90,6 +79,8 @@ class KrokoEngine private constructor(
     }
 
     companion object {
+        private const val ENGLISH_MARGIN = -0.3f
+
         fun open(root: File, threads: Int): KrokoEngine {
             return KrokoEngine(
                 createRecognizer(File(root, "sv"), threads),

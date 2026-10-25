@@ -127,6 +127,10 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.58 (151): Kroko language choice is now stateless per chunk: Swedish by
+  default, English only when the English model's mean token log-prob is within
+  0.3 of the Swedish model's (plus a Swedish marker-word veto). The old sticky
+  marker-word switch got stuck in English after TV speech.
 - 0.10.57 (150): filter truncated "(... tyst under denna insp" hallucination cues
   (prefix-tolerant, bracket-led only; applied centrally in appendAt and live text). Whisper: suppress_nst + explicit
   no_speech_thold; Kroko: annotation confidences logged (KrokoAnnotation).
