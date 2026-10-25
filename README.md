@@ -128,9 +128,11 @@ to be installed by hand.
 ## Changelog
 
 - 0.10.59 (152): live audio is cut at speech pauses instead of the fixed 12 s
-  limit. A chunk ends after 400 ms below a level between the tracked noise floor
-  and the speech peak (minimum 2.5 s), and when the limit is hit it is cut at the
-  quietest 300 ms of the last 3 s. Previously only a 1.8 s hangover ended a
+  limit. A chunk ends after 600 ms below a pause level of at most 2.5x the tracked
+  noise floor (minimum 2.5 s) and the next chunk starts at once with the last
+  600 ms, so quiet first words are kept; at the limit it is cut at the quietest
+  300 ms of the last 3 s. Short quiet chunks with 3+ strong blocks and peak
+  1.5x the start gate are no longer discarded as weak. Previously only a 1.8 s hangover ended a
   chunk, longer than the pauses between phrases, so every chunk ran 11.2 s and
   language switches and words fell on chunk edges.
 - 0.10.58 (151): Kroko language choice is now stateless per chunk: Swedish by

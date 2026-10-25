@@ -264,6 +264,7 @@ public class TranscriptionService extends Service {
                         // strong onset for a quiet speaker.
                         boolean probableSpeech=(c.strongBlocks>=5
                             && c.peakVoiceRms>=c.startThreshold*1.25)
+                            || (c.strongBlocks>=3 && c.peakVoiceRms>=c.startThreshold*1.5)
                             || c.peakVoiceRms>=c.startThreshold*2.2;
                         if(!probableSpeech){
                             weakVadChunks++;
@@ -485,15 +486,18 @@ public class TranscriptionService extends Service {
                 // Kroko to have context. Fixed 12 s cuts used to land inside
                 // sentences and language switches because the only silence rule
                 // was a 1.8 s hangover, longer than most pauses between phrases.
-                final int pauseFrames=4;
+                final int pauseFrames=6;
                 final int minPauseChunk=16000*5/2;
-                double pauseThr=Math.max(floorLvl*1.4,Math.sqrt(floorLvl*Math.max(speechLvl,1e-9)));
+                // Far-field speech from a phone on a table is quiet (30-50 against a
+                // floor of ~6), so quiet syllables must not count as a pause: the
+                // threshold is capped at 2.5x the floor.
+                double pauseThr=Math.max(floorLvl*1.4,Math.min(Math.sqrt(floorLvl*Math.max(speechLvl,1e-9)),floorLvl*2.5));
                 boolean pauseNow=false;
-                if(speechSeen && speechLvl>=2.5*floorLvl && frames.size()>=pauseFrames && active.size()>=minPauseChunk){
+                if(speechSeen && strongBlocks>=3 && speechLvl>=2.5*floorLvl && frames.size()>=pauseFrames && active.size()>=minPauseChunk){
                     pauseNow=true;
                     for(int f=frames.size()-pauseFrames;f<frames.size();f++) if(frames.get(f)>=pauseThr){pauseNow=false;break;}
                 }
-                boolean end=speechSeen && (pauseNow||(now-lastVoice>1800 && active.size()>=16000*4)||(active.size()>=maxChunkSamples));
+                boolean end=speechSeen && (pauseNow||(now-lastVoice>1800 && (active.size()>=16000*4||strongBlocks==0))||(active.size()>=maxChunkSamples));
                 if(end){
                     boolean maxed=active.size()>=maxChunkSamples && now-lastVoice<=1800;
                     // Continuous speech reached the limit: cut at the quietest
@@ -559,6 +563,19 @@ public class TranscriptionService extends Service {
                             for(short sample:overlapTail) active.add(sample);
                             chunkStart=Math.max(0,now-overlapTail.length*1000L/16000L);
                         } else chunkStart=now;
+                        speechSeen=true;
+                        lastVoice=now;
+                        strongBlocks=0; peakVoiceRms=0.0; startThreshold=threshold;
+                    } else if(pauseNow){
+                        // Pause cut: keep listening and seed the next chunk with
+                        // the last 600 ms, so the first word after the pause is
+                        // never lost to start detection (quiet speech crosses
+                        // the start gate late). If nothing follows, the chunk
+                        // is closed after 1.8 s with no strong blocks and
+                        // dropped as a weak chunk.
+                        int tail=Math.min(active.size(),16000*600/1000);
+                        for(int k=0;k<tail;k++) active.add(chunk[chunk.length-tail+k]);
+                        chunkStart=Math.max(0,now-tail*1000L/16000L);
                         speechSeen=true;
                         lastVoice=now;
                         strongBlocks=0; peakVoiceRms=0.0; startThreshold=threshold;
