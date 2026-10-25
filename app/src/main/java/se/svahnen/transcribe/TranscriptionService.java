@@ -488,10 +488,13 @@ public class TranscriptionService extends Service {
                 // was a 1.8 s hangover, longer than most pauses between phrases.
                 final int pauseFrames=6;
                 final int minPauseChunk=16000*5/2;
-                // Far-field speech from a phone on a table is quiet (30-50 against a
-                // floor of ~6), so quiet syllables must not count as a pause: the
-                // threshold is capped at 2.5x the floor.
-                double pauseThr=Math.max(floorLvl*1.4,Math.min(Math.sqrt(floorLvl*Math.max(speechLvl,1e-9)),floorLvl*2.5));
+                // The pause level scales with the recent speech peak and the
+                // noise floor, so it is the same at every volume: 3 % of the
+                // speech peak (-30 dB), never below 2.5x the floor. Far-field
+                // speech (peak 30-50, floor ~6) is held at 2.5x the floor so
+                // quiet syllables do not count as pauses; close loud speech
+                // (peak 1000+) gets a level well above room reverb and breath.
+                double pauseThr=Math.max(floorLvl*2.5,speechLvl*0.03);
                 boolean pauseNow=false;
                 if(speechSeen && strongBlocks>=3 && speechLvl>=2.5*floorLvl && frames.size()>=pauseFrames && active.size()>=minPauseChunk){
                     pauseNow=true;

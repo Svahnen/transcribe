@@ -127,6 +127,14 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.60 (153): the pause level is now relative, so pause cutting works at
+  every volume. It is 3 % of the recent speech peak (-30 dB) and never below
+  2.5x the noise floor. 0.10.59 capped it at 2.5x the floor, which only fitted
+  far-field speech: close loud speech (rms 300-1200, floor ~4) never went below
+  that level between phrases, so chunks were all cut at the 12 s limit in the
+  middle of sentences, and the first or last seconds of such chunks were lost
+  by the recogniser (whole phrases missing). Offline, chunk lengths are now the
+  same from speech rms 30 to 4000 (median 5.4 s).
 - 0.10.59 (152): live audio is cut at speech pauses instead of the fixed 12 s
   limit. A chunk ends after 600 ms below a pause level of at most 2.5x the tracked
   noise floor (minimum 2.5 s) and the next chunk starts at once with the last
