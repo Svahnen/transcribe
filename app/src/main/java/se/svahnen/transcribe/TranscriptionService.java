@@ -353,6 +353,13 @@ public class TranscriptionService extends Service {
             int strongBlocks=0; double peakVoiceRms=0.0; double startThreshold=85.0;
             double prevInput=0.0, highPass=0.0;
             long chunkStart=0,lastVoice=0,lastUi=0;
+            // Pause-based cutting: 100 ms level frames of the active chunk, a
+            // minimum-tracking noise floor and a decaying speech peak. A pause
+            // is judged against these, not against the start gate, so a TV or
+            // a fan raising the floor does not hide the gaps between phrases.
+            final int frameSamples=1600;
+            ArrayList<Float> frames=new ArrayList<>();
+            double floorLvl=50.0, speechLvl=0.0;
             // Give the multilingual base model more linguistic context.
             // Short cuts split sentences too often and hurt mixed-language
             // accuracy. Silence still closes a chunk early.
@@ -374,10 +381,21 @@ public class TranscriptionService extends Service {
             while(running){
                 int n=ar.read(samples,0,samples.length); if(n<=0) continue;
                 double energy=0, voiceEnergy=0;
+                double[] frameEnergy=new double[2]; int[] frameCount=new int[2];
                 for(int k=0;k<n;k++){
                     double v=samples[k]; energy+=v*v;
                     double hp=v-prevInput+0.96*highPass; prevInput=v; highPass=hp;
                     voiceEnergy+=hp*hp;
+                    int fi=Math.min(1,k/frameSamples); frameEnergy[fi]+=hp*hp; frameCount[fi]++;
+                }
+                float[] frameLvl=new float[2]; int frameN=0;
+                for(int f=0;f<2;f++){
+                    if(frameCount[f]==0) continue;
+                    double lvl=Math.sqrt(frameEnergy[f]/frameCount[f]);
+                    frameLvl[frameN++]=(float)lvl;
+                    floorLvl=lvl<floorLvl?lvl:floorLvl*1.0035;
+                    floorLvl=Math.max(floorLvl,2.0);
+                    if(speechSeen) speechLvl=lvl>speechLvl?lvl:speechLvl*0.995;
                 }
                 double rms=Math.sqrt(energy/Math.max(1,n));
                 double voiceRms=Math.sqrt(voiceEnergy/Math.max(1,n));
@@ -435,6 +453,8 @@ public class TranscriptionService extends Service {
                     if(!speechSeen && loudBlocks>=3){
                         chunkStart=Math.max(0,now-preRollSamples*1000L/16000L);
                         active.addAll(preRoll);
+                        frames.clear();
+                        speechLvl=Math.max(speechLvl,voiceRms);
                         speechSeen=true;
                         lastVoice=now;
                         strongBlocks=3;
@@ -453,15 +473,46 @@ public class TranscriptionService extends Service {
                 } else if(!speechSeen) loudBlocks=Math.max(0,loudBlocks-1);
                 if(!speechSeen && voiceRms<threshold*0.9)
                     noiseRms=noiseRms*0.98+voiceRms*0.02;
-                if(speechSeen) for(int k=0;k<n;k++) active.add(samples[k]);
-                else {
+                if(speechSeen){
+                    for(int k=0;k<n;k++) active.add(samples[k]);
+                    for(int f=0;f<frameN;f++) frames.add(frameLvl[f]);
+                } else {
                     for(int k=0;k<n;k++) preRoll.addLast(samples[k]);
                     while(preRoll.size()>preRollSamples) preRoll.removeFirst();
                 }
-                boolean end=speechSeen && ((now-lastVoice>1800 && active.size()>=16000*4)||(active.size()>=maxChunkSamples));
+                // Cut at a pause (>=400 ms clearly below the speech level, judged
+                // against the tracked floor), once the chunk is long enough for
+                // Kroko to have context. Fixed 12 s cuts used to land inside
+                // sentences and language switches because the only silence rule
+                // was a 1.8 s hangover, longer than most pauses between phrases.
+                final int pauseFrames=4;
+                final int minPauseChunk=16000*5/2;
+                double pauseThr=Math.max(floorLvl*1.4,Math.sqrt(floorLvl*Math.max(speechLvl,1e-9)));
+                boolean pauseNow=false;
+                if(speechSeen && speechLvl>=2.5*floorLvl && frames.size()>=pauseFrames && active.size()>=minPauseChunk){
+                    pauseNow=true;
+                    for(int f=frames.size()-pauseFrames;f<frames.size();f++) if(frames.get(f)>=pauseThr){pauseNow=false;break;}
+                }
+                boolean end=speechSeen && (pauseNow||(now-lastVoice>1800 && active.size()>=16000*4)||(active.size()>=maxChunkSamples));
                 if(end){
-                    short[] chunk=new short[active.size()]; for(int k=0;k<chunk.length;k++)chunk[k]=active.get(k);
-                        WhisperChunk next=new WhisperChunk(chunk,chunkStart,now,strongBlocks,peakVoiceRms,startThreshold,sessionStart);
+                    boolean maxed=active.size()>=maxChunkSamples && now-lastVoice<=1800;
+                    // Continuous speech reached the limit: cut at the quietest
+                    // 300 ms of the last 3 s if it is a real dip, else hard cut.
+                    int cutSample=active.size();
+                    int cutFrame=-1;
+                    if(maxed && "kroko".equals(modelMode)){
+                        double bestMean=Double.MAX_VALUE;
+                        for(int j=Math.max(0,frames.size()-30);j+3<=frames.size();j++){
+                            double m=(frames.get(j)+frames.get(j+1)+frames.get(j+2))/3.0;
+                            if(m<bestMean){bestMean=m;cutFrame=j;}
+                        }
+                        if(cutFrame>=0 && bestMean<0.5*speechLvl)
+                            cutSample=active.size()-(frames.size()-cutFrame)*frameSamples+frameSamples+frameSamples/2;
+                        else cutFrame=-1;
+                    }
+                    short[] chunk=new short[cutSample]; for(int k=0;k<chunk.length;k++)chunk[k]=active.get(k);
+                    long chunkEndMs=now-(long)(active.size()-cutSample)*1000L/16000L;
+                        WhisperChunk next=new WhisperChunk(chunk,chunkStart,chunkEndMs,strongBlocks,peakVoiceRms,startThreshold,sessionStart);
                         if(!queue.offer(next)){
                         // Never let a long meeting grow an unbounded latency
                         // tail. The base model is slower than continuous speech
@@ -479,9 +530,15 @@ public class TranscriptionService extends Service {
                             broadcast("STATUS","CPU:n hinner inte med allt tal — senast ljud prioriteras; välj Snabb realtid för kontinuerligt tal");
                         }
                     }
-                    boolean maxed=active.size()>=maxChunkSamples && now-lastVoice<=1800;
                     short[] overlapTail=null;
-                    if(maxed && "kroko".equals(modelMode)){
+                    if(cutFrame>=0){
+                        // Quiet cut: the rest of the dip starts the next chunk.
+                        int restSamples=active.size()-cutSample;
+                        overlapTail=new short[restSamples];
+                        for(int k=0;k<restSamples;k++) overlapTail[k]=active.get(cutSample+k);
+                        ArrayList<Float> restFrames=new ArrayList<>(frames.subList(Math.min(frames.size(),cutFrame+2),frames.size()));
+                        frames=restFrames;
+                    } else if(maxed && "kroko".equals(modelMode)){
                         // Preserve the final 800 ms when continuous speech is
                         // cut at the 12-second limit. This gives the next
                         // hypothesis enough acoustic context for a word that
@@ -493,6 +550,7 @@ public class TranscriptionService extends Service {
                             overlapTail[k]=active.get(active.size()-overlapSamples+k);
                     }
                     active.clear(); preRoll.clear(); loudBlocks=0;
+                    if(cutFrame<0) frames.clear();
                     if(maxed){
                         // Continuous speech: immediately begin the next chunk.
                         // Waiting for two more VAD blocks here loses the first
