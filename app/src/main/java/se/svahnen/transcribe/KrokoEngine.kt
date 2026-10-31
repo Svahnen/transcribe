@@ -34,7 +34,11 @@ class KrokoEngine private constructor(
         val useEnglish = enText.isNotBlank() &&
             !(svMarkers >= 3 && svMarkers > enMarkers) &&
             enHyp.meanLogProb - svHyp.meanLogProb >= ENGLISH_MARGIN
-        val chosen = if (useEnglish) enText else svText
+        val chosenHyp = if (useEnglish) enHyp else svHyp
+        // Confidence gate: text the model itself is not sure about is dropped
+        // instead of saved, whatever the volume (the software gain makes quiet
+        // noise loud enough to produce confident-looking English words).
+        val chosen = confidentText(chosenHyp, if (useEnglish) "en" else "sv")
         if (chosen.isBlank()) return WhisperDecoded("", emptyList(), "")
         val durationMs = audio.size * 1000L / 16_000L
         return WhisperDecoded(
@@ -44,7 +48,61 @@ class KrokoEngine private constructor(
         )
     }
 
-    private class Hypothesis(val text: String, val meanLogProb: Float)
+    private class ScoredWord(val text: String, val meanLogProb: Float)
+
+    private class Hypothesis(val text: String, val meanLogProb: Float, val words: List<ScoredWord>)
+
+    /**
+     * Drops what cannot be recognised: a chunk whose mean token log-prob is
+     * below CHUNK_MIN_LOGPROB (SHORT_CHUNK_MIN_LOGPROB for under 8 words)
+     * is discarded as a whole, and inside a kept chunk
+     * every word whose mean token log-prob is below WORD_MIN_LOGPROB is cut.
+     * Measured offline on the voice test at gains 1 to 0.015: unintelligible
+     * (reversed/babble) speech gives mean -1.0 to -2.0, real speech -0.2 to
+     * -0.7, so normal volume loses nothing.
+     */
+    private fun confidentText(h: Hypothesis, lang: String): String {
+        if (h.text.isBlank()) return ""
+        // A short output (few words from up to 12 s of audio) is weak evidence
+        // and must be more confident than a long one.
+        val wordCount = if (h.words.isEmpty()) h.text.split(' ').size else h.words.size
+        val chunkMin = if (wordCount < SHORT_CHUNK_WORDS) SHORT_CHUNK_MIN_LOGPROB else CHUNK_MIN_LOGPROB
+        if (h.meanLogProb < chunkMin) {
+            android.util.Log.i("KrokoGate", "drop chunk lang=$lang mean=" + "%.2f".format(h.meanLogProb) +
+                " words=" + h.text.split(' ').size + " text=" + h.text)
+            return ""
+        }
+        if (h.words.isEmpty()) return h.text
+        val kept = h.words.filter { it.meanLogProb >= WORD_MIN_LOGPROB }
+        if (kept.size == h.words.size) return h.text
+        android.util.Log.i("KrokoGate", "drop words lang=$lang mean=" + "%.2f".format(h.meanLogProb) +
+            " dropped=" + (h.words.size - kept.size) + "/" + h.words.size +
+            " words=" + h.words.filter { it.meanLogProb < WORD_MIN_LOGPROB }.joinToString("|") { it.text })
+        return kept.joinToString(" ") { it.text }
+    }
+
+    private fun scoredWords(tokens: Array<String>, probs: FloatArray): List<ScoredWord> {
+        // Only trustworthy when each token has its own probability.
+        if (tokens.isEmpty() || tokens.size != probs.size) return emptyList()
+        val words = ArrayList<ScoredWord>()
+        val sb = StringBuilder()
+        var sum = 0f
+        var n = 0
+        fun flush() {
+            val w = sb.toString().trim()
+            // Keep only words with a letter or digit: bare punctuation is not a word.
+            if (w.isNotEmpty() && w.any { it.isLetterOrDigit() }) words.add(ScoredWord(w, sum / n))
+            sb.setLength(0); sum = 0f; n = 0
+        }
+        for (i in tokens.indices) {
+            val t = tokens[i]
+            if (n > 0 && (t.startsWith(" ") || t.startsWith("\u2581"))) flush()
+            sb.append(t.replace('\u2581', ' '))
+            sum += probs[i]; n++
+        }
+        if (n > 0) flush()
+        return words
+    }
 
     private fun decode(recognizer: OnlineRecognizer, audio: FloatArray): Hypothesis {
         val stream = recognizer.createStream()
@@ -67,7 +125,7 @@ class KrokoEngine private constructor(
                     (if (p.isEmpty()) "n/a" else "%.2f".format(p.average())) + " tokens=" + p.size)
             }
             val p = result.ysProbs
-            Hypothesis(text, if (p.isEmpty()) -9f else p.average().toFloat())
+            Hypothesis(text, if (p.isEmpty()) -9f else p.average().toFloat(), scoredWords(result.tokens, p))
         } finally {
             stream.release()
         }
@@ -80,6 +138,10 @@ class KrokoEngine private constructor(
 
     companion object {
         private const val ENGLISH_MARGIN = -0.3f
+        private const val CHUNK_MIN_LOGPROB = -1.0f
+        private const val SHORT_CHUNK_MIN_LOGPROB = -0.6f
+        private const val SHORT_CHUNK_WORDS = 8
+        private const val WORD_MIN_LOGPROB = -1.2f
 
         fun open(root: File, threads: Int): KrokoEngine {
             return KrokoEngine(

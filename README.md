@@ -127,6 +127,13 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.62 (155): confidence gate against junk words. A chunk whose mean token
+  log-prob is below -1.0 (below -0.6 if it has fewer than 8 words) is dropped,
+  and inside a kept chunk words with mean token log-prob below -1.2 are cut.
+  Quiet or unintelligible audio now gives either similar words or nothing
+  instead of random (often English) words. Offline on the voice test at 7
+  volume levels: normal volume unchanged, 99% of the words from unintelligible
+  speech removed. Dropped text is logged under the tag KrokoGate.
 - 0.10.61 (154): back to the 0.10.58 chunking (1.8 s hangover, 12 s limit).
   The pause cutting in 0.10.59/0.10.60 did not hold up live: offline it gave
   5-7 s chunks at every volume, but on the phone it over-cut (median 3.3-4 s,
