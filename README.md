@@ -127,6 +127,7 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.65 (158): tapping the "Transcribe lyssnar" notification opens the app.
 - 0.10.64 (157): battery. The Kroko engine decodes Swedish first and runs the
   English model only when the Swedish text is non-empty and looks English
   or uncertain (mean log-prob < -0.5, or >= 2 English stopwords with < 3

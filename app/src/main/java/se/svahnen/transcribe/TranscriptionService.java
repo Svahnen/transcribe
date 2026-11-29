@@ -151,7 +151,13 @@ public class TranscriptionService extends Service {
         } else if(inputFileUri==null && settings.contains("file_uri")) inputFileUri=settings.getString("file_uri",null);
         settings.edit().putBoolean("capture_running",true).apply();
         boolean fileMode=inputFileUri!=null&&!inputFileUri.isEmpty();
+        // Tapping the ongoing notification opens the app (plain open, never starts/stops capture).
+        android.content.Intent open=new android.content.Intent(this,MainActivity.class)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        android.app.PendingIntent openPi=android.app.PendingIntent.getActivity(this,7,open,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT|android.app.PendingIntent.FLAG_IMMUTABLE);
         Notification n=new NotificationCompat.Builder(this,CH)
+            .setContentIntent(openPi)
             .setContentTitle(fileMode?"Transcribe bearbetar fil":"Transcribe lyssnar")
             .setContentText(fileMode?"Lokal filtranskribering":"Lokal svenska + English • automatisk växling")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
