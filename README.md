@@ -127,6 +127,13 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.64 (157): battery. The Kroko engine decodes Swedish first and runs the
+  English model only when the Swedish text is non-empty and looks English
+  or uncertain (mean log-prob < -0.5, or >= 2 English stopwords with < 3
+  Swedish markers); English then wins only with the old margin rule and at
+  least 85% of the Swedish word count. About 38% fewer decodes in the offline
+  benchmark, same or better WER (code-switching 36% -> 17%). Logcat tag
+  KrokoGate shows en_decoded.
 - 0.10.63 (156): recording resumes after an app update or reboot. If it was
   running (and not stopped by the user), a receiver restarts the microphone
   service; when Android refuses that from the background, a high-priority

@@ -9,8 +9,8 @@ import java.io.RandomAccessFile
 
 /**
  * Language-routed streaming ASR. Kroko publishes one small Zipformer2/RNN-T
- * model per language, so both SV and EN hypotheses are decoded for each VAD
- * window and the language score selects one. The app never sends audio away.
+ * model per language; SV is decoded for each VAD window and EN only when the
+ * SV pass suggests English (KrokoGating). The app never sends audio away.
  */
 class KrokoEngine private constructor(
     private val sv: OnlineRecognizer,
@@ -19,9 +19,7 @@ class KrokoEngine private constructor(
     override fun transcribeDetailed(wav: File, language: String): WhisperDecoded {
         val audio = readPcm16Wav(wav)
         val svHyp = decode(sv, audio)
-        val enHyp = decode(en, audio)
         val svText = svHyp.text
-        val enText = enHyp.text
         // Stateless per-chunk choice, Swedish by default. The Swedish model is
         // nearly bilingual (about 13% WER on English) while the English model
         // is useless on Swedish, so English text is used only when the English
@@ -29,12 +27,21 @@ class KrokoEngine private constructor(
         // mean token log-prob is 0.5-1.4 below the Swedish model, on English
         // within about 0.15. A sticky switch could not recover after TV
         // English, so there is deliberately no state between chunks.
-        val svMarkers = languageScore(svText, "sv")
-        val enMarkers = languageScore(enText, "en")
-        val useEnglish = enText.isNotBlank() &&
-            !(svMarkers >= 3 && svMarkers > enMarkers) &&
-            enHyp.meanLogProb - svHyp.meanLogProb >= ENGLISH_MARGIN
-        val chosenHyp = if (useEnglish) enHyp else svHyp
+        // Battery: the English model (a second full encoder pass) only runs when
+        // the Swedish pass looks uncertain or English (see KrokoGating). For
+        // code-switched chunks English must also cover >= 85% of the Swedish words.
+        var enHyp: Hypothesis? = null
+        var useEnglish = false
+        val probe = KrokoGating.probeEnglish(svText, svHyp.meanLogProb)
+        if (probe) {
+            val e = decode(en, audio)
+            enHyp = e
+            useEnglish = KrokoGating.useEnglish(svText, svHyp.meanLogProb, e.text, e.meanLogProb)
+        }
+        android.util.Log.i("KrokoGate", "en_decoded=" + probe + " useEnglish=" + useEnglish +
+            " svMean=" + "%.2f".format(svHyp.meanLogProb) + " svWords=" + KrokoGating.wordCount(svText) +
+            (if (enHyp != null) " enMean=" + "%.2f".format(enHyp.meanLogProb) + " enWords=" + KrokoGating.wordCount(enHyp.text) else ""))
+        val chosenHyp = if (useEnglish) enHyp!! else svHyp
         // Confidence gate: text the model itself is not sure about is dropped
         // instead of saved, whatever the volume (the software gain makes quiet
         // noise loud enough to produce confident-looking English words).
@@ -137,7 +144,6 @@ class KrokoEngine private constructor(
     }
 
     companion object {
-        private const val ENGLISH_MARGIN = -0.3f
         private const val CHUNK_MIN_LOGPROB = -1.0f
         private const val SHORT_CHUNK_MIN_LOGPROB = -0.6f
         private const val SHORT_CHUNK_WORDS = 8
@@ -171,15 +177,6 @@ class KrokoEngine private constructor(
             return OnlineRecognizer(null, config)
         }
     }
-}
-
-private fun languageScore(text: String, language: String): Int {
-    val markers = if (language == "sv") {
-        setOf("jag", "och", "det", "är", "att", "vi", "den", "som", "inte", "för", "med", "på", "ska", "kan", "här", "där", "hela", "dagen", "måste", "kommer", "tystnad", "röster", "prata", "börjar", "heter")
-    } else {
-        setOf("the", "and", "you", "we", "it", "this", "that", "will", "can", "here", "there", "speaking", "english", "works", "just", "see", "my", "name", "goodbye", "after", "looking", "forward")
-    }
-    return text.lowercase().replace(Regex("[^a-zåäö' ]"), " ").split(Regex("\\s+")).count { it in markers }
 }
 
 private fun readPcm16Wav(file: File): FloatArray {
