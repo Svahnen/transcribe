@@ -156,8 +156,19 @@ public class TranscriptionService extends Service {
             .setContentText(fileMode?"Lokal filtranskribering":"Lokal svenska + English • automatisk växling")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true).build();
-        if(Build.VERSION.SDK_INT>=29) startForeground(NOTIFY,n,fileMode?ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC:ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-        else startForeground(NOTIFY,n);
+        try{
+            if(Build.VERSION.SDK_INT>=29) startForeground(NOTIFY,n,fileMode?ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC:ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            else startForeground(NOTIFY,n);
+        }catch(Throwable t){
+            // Android 12-15 refuse a microphone FGS started from the background
+            // (update/boot). Fall back to a one-tap prompt instead of crashing.
+            Log.w("TranscribeResume","startForeground refused: "+t);
+            settings.edit().putBoolean("capture_running",false).apply();
+            ResumeReceiver.postPrompt(this);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        ResumeReceiver.clearPrompt(this);
         if(!running){
             running=true;
             File whisperFile=selectWhisperFile();

@@ -76,9 +76,17 @@ public class MainActivity extends AppCompatActivity {
         }};
         registerReceiver(updates,new IntentFilter("se.svahnen.transcribe.UPDATE"),Context.RECEIVER_NOT_EXPORTED);
         if(getIntent().getBooleanExtra("diagnostic_tts",false)) speakDiagnostic();
+        handleResumeIntent(getIntent());
     }
 
-    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(intent.getBooleanExtra("diagnostic_tts",false))speakDiagnostic();}
+    /** One-tap resume from the "Inspelningen stoppades" notification (activity is visible, so a mic FGS is allowed). */
+    private void handleResumeIntent(Intent in){
+        if(in==null||!in.getBooleanExtra("resume_capture",false)) return;
+        in.removeExtra("resume_capture");
+        if(!captureRunning&&!isCaptureServiceRunning()) startCapture();
+    }
+
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(intent.getBooleanExtra("diagnostic_tts",false))speakDiagnostic();handleResumeIntent(intent);}
 
     private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
     private TextView text(String s,float size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);return v;}
@@ -148,6 +156,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void toggleCapture(){
         if(captureRunning){
+            getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("resume_wanted",false).apply();
             setCaptureUi(false);
             stopService(new Intent(this,TranscriptionService.class));
             status.setText("Stoppad — sessionen sparad lokalt");
@@ -252,7 +261,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void startCapture(){
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){ActivityCompat.requestPermissions(this,new String[]{Manifest.permission.RECORD_AUDIO},42);return;}
-        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).apply();i.putExtra("model_mode",choice==0?"quality":modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar Whisper base q5/q8…":choice==1?"Startar Whisper base q5/q8…":choice==2?"Startar snabb Whisper tiny…":choice==3?"Startar Omnilingual live…":choice==4?"Startar Kroko SV + EN…":"Startar Vosk streaming…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
+        Intent i=new Intent(this,TranscriptionService.class);i.putExtra("locale","auto");int choice=modelMode.getSelectedItemPosition();getSharedPreferences("settings",MODE_PRIVATE).edit().remove("file_uri").putInt("model_choice",choice).putBoolean("capture_running",true).putBoolean("resume_wanted",true).apply();i.putExtra("model_mode",choice==0?"quality":modelModeForChoice(choice));ContextCompat.startForegroundService(this,i);setCaptureUi(true);status.setText(choice==0?"Startar Whisper base q5/q8…":choice==1?"Startar Whisper base q5/q8…":choice==2?"Startar snabb Whisper tiny…":choice==3?"Startar Omnilingual live…":choice==4?"Startar Kroko SV + EN…":"Startar Vosk streaming…");sessionHint.setText("Session pågår • skärmen kan släckas • ljud sparas inte");showPage(0);
     }
 
     private void pickAudio(){

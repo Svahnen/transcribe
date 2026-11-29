@@ -127,6 +127,11 @@ to be installed by hand.
 
 ## Changelog
 
+- 0.10.63 (156): recording resumes after an app update or reboot. If it was
+  running (and not stopped by the user), a receiver restarts the microphone
+  service; when Android refuses that from the background, a high-priority
+  notification "Inspelningen stoppades - tryck för att fortsätta" restarts it
+  with one tap.
 - 0.10.62 (155): confidence gate against junk words. A chunk whose mean token
   log-prob is below -1.0 (below -0.6 if it has fewer than 8 words) is dropped,
   and inside a kept chunk words with mean token log-prob below -1.2 are cut.
